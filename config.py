@@ -9,6 +9,7 @@ import sys
 API_ID = os.getenv("API_ID")
 API_HASH = os.getenv("API_HASH")
 CHANNEL_ID = os.getenv("CHANNEL_ID")
+SIGNAL_TIMEZONE = os.getenv("SIGNAL_TIMEZONE", "UTC") # Default to UTC if not set
 
 # Try to convert CHANNEL_ID to int if it looks like one
 if CHANNEL_ID and (CHANNEL_ID.isdigit() or (CHANNEL_ID.startswith('-') and CHANNEL_ID[1:].isdigit())):
@@ -33,14 +34,3 @@ if not API_HASH or API_HASH == "your_api_hash_here":
 # Quotex Credentials
 QUOTEX_EMAIL = os.getenv("QUOTEX_EMAIL")
 QUOTEX_PASSWORD = os.getenv("QUOTEX_PASSWORD")
-
-# Trading Config
-MARTINGALE_STEPS = 2
-INITIAL_AMOUNT = 50
-ASSET_MAPPING = {
-    # Default mapping, can be extended if Quotex uses different names
-    "NZD/CHF": "NZDCHF",
-    "EUR/USD": "EURUSD",
-    "GBP/USD": "GBPUSD",
-    # Add more as needed
-}
