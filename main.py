@@ -131,10 +131,6 @@ async def execute_martingale_trade(signal):
     duration = signal['duration']
     
     amount = settings.INITIAL_AMOUNT
-    
-    # Wait for entry time
-    if not await wait_until(signal['time']):
-        return
 
     async def check_asset_open(asset_name):
         """Helper to check if valid and open. Returns (is_open, actual_asset_name)"""
@@ -163,7 +159,7 @@ async def execute_martingale_trade(signal):
             print(f"Error checking asset {asset_name}: {e}")
             return (False, asset_name)
 
-    # Check asset availability with smart fallback
+    # Check asset availability BEFORE waiting (to save time)
     is_open, actual_asset = await check_asset_open(asset)
     
     # If API returned a different asset name (e.g., USDARS -> USDARS_otc), use it
@@ -190,6 +186,10 @@ async def execute_martingale_trade(signal):
                  return
         else:
              return
+
+    # NOW wait for entry time (asset is already verified)
+    if not await wait_until(signal['time']):
+        return
 
     current_martingale_step = 0
     max_steps = settings.MARTINGALE_STEPS
