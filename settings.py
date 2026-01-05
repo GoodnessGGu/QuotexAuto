@@ -9,7 +9,7 @@ MARTINGALE_STEPS = 2  # Maximum number of martingale steps (0 = no martingale, 1
 MARTINGALE_MULTIPLIER = 2  # How much to multiply the amount on each loss (2 = double)
 
 # Trade Duration
-DEFAULT_DURATION = 300  # Default trade duration in seconds (300 = 5 minutes)
+DEFAULT_DURATION = 60  # Default trade duration in seconds (60 = 1 minute)
 
 # Asset Mapping
 # Map signal asset names to Quotex asset names if they differ
