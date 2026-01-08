@@ -31,7 +31,8 @@ STOCH_OVERBOUGHT = 80
 STOCH_OVERSOLD = 20
 
 # Assets to trade
-TARGET_ASSETS = ["EURJPY_otc", "USDPKR_otc", "USDBRL_otc", "NZDCHF_otc", "EURGBP_otc", "USDJPY_otc", "EURUSD_otc", "GBPJPY_otc"]
+TARGET_ASSETS = ["EURJPY_otc", "USDPKR_otc", "USDBRL_otc", "USDARS_otc", "EURUSD", 
+]
 
 # Global Status for Dashboard
 # Format: {asset: {"status": "...", "price": "...", "signal": "...", "sentiment": "...", "stoch": "...", "step": 0}}
