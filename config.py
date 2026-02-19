@@ -34,3 +34,7 @@ if not API_HASH or API_HASH == "your_api_hash_here":
 # Quotex Credentials
 QUOTEX_EMAIL = os.getenv("QUOTEX_EMAIL")
 QUOTEX_PASSWORD = os.getenv("QUOTEX_PASSWORD")
+
+# Session Persistence (Railway/Headless)
+TELEGRAM_STRING_SESSION = os.getenv("TELEGRAM_STRING_SESSION")
+QUOTEX_SESSION_JSON = os.getenv("QUOTEX_SESSION_JSON")

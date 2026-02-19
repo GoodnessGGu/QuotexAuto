@@ -78,6 +78,19 @@ class TelegramSignalBot:
     async def start(self):
         logger.info("Initializing Telegram Signal Bot...")
         
+        # 1. Handle Quotex Session Persistence
+        session_data = None
+        if config.QUOTEX_SESSION_JSON:
+            import json
+            try:
+                session_data = json.loads(config.QUOTEX_SESSION_JSON)
+                logger.info("Loaded Quotex session from environment variable.")
+                # Write to disk as pyquotex expects it
+                with open("session.json", "w") as f:
+                    json.dump(session_data, f)
+            except Exception as e:
+                logger.error(f"Failed to parse QUOTEX_SESSION_JSON: {e}")
+
         # Initialize Quotex
         self.quotex = Quotex(
             email=config.QUOTEX_EMAIL,
@@ -93,8 +106,19 @@ class TelegramSignalBot:
 
         logger.info("Quotex connected successfully.")
         
-        # Initialize Telegram
-        self.tg_client = TelegramClient('quotex_bot_session', config.API_ID, config.API_HASH)
+        # 2. Initialize Telegram with StringSession or local session
+        from telethon.sessions import StringSession
+        
+        if config.TELEGRAM_STRING_SESSION:
+            logger.info("Using StringSession for Telegram...")
+            self.tg_client = TelegramClient(
+                StringSession(config.TELEGRAM_STRING_SESSION), 
+                config.API_ID, 
+                config.API_HASH
+            )
+        else:
+            logger.info("Using local session for Telegram...")
+            self.tg_client = TelegramClient('quotex_bot_session', config.API_ID, config.API_HASH)
         
         @self.tg_client.on(events.NewMessage(chats=config.CHANNEL_ID))
         async def handler(event):
