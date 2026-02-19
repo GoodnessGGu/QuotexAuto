@@ -229,6 +229,21 @@ class Quotex:
         self.api.current_asset = self.asset_default
         self.api.current_period = self.period_default
         global_value.SSID = self.session_data.get("token")
+        
+        # Synchronize session data to the inner browser
+        if self.session_data.get("user_agent"):
+            self.api.browser.headers.update({"User-Agent": self.session_data.get("user_agent")})
+        
+        if self.session_data.get("cookies"):
+            # Parse cookies string into a dict for the session
+            cookie_dict = {}
+            for cookie in self.session_data.get("cookies").split("; "):
+                if "=" in cookie:
+                    k, v = cookie.split("=", 1)
+                    cookie_dict[k] = v
+            
+            import requests
+            requests.utils.add_dict_to_cookiejar(self.api.browser.cookies, cookie_dict)
 
         if not self.session_data.get("token"):
             await self.api.authenticate()
