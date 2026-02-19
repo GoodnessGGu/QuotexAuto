@@ -1,5 +1,5 @@
 # Use the official Microsoft Playwright image which includes Python and all browser dependencies
-FROM mcr.microsoft.com/playwright/python:v1.45.0-noble
+FROM mcr.microsoft.com/playwright/python:v1.45.0-jammy
 
 # Set the working directory
 WORKDIR /app
