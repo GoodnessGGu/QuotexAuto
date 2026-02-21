@@ -8,6 +8,7 @@ import sys
 # Telegram Credentials
 API_ID = os.getenv("API_ID")
 API_HASH = os.getenv("API_HASH")
+TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")  # Bot Token from BotFather
 CHANNEL_ID = os.getenv("CHANNEL_ID")
 SIGNAL_TIMEZONE = os.getenv("SIGNAL_TIMEZONE", "UTC") # Default to UTC if not set
 

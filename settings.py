@@ -26,14 +26,20 @@ ASSET_MAPPING = {
 }
 
 # Telegram Signal Patterns
+# The bot will only trade if this link is present in the message
+REQUIRED_BROKER_LINK = "broker-qx.pro/sign-up/?lid=2005895"
+
 # Flexible regex patterns to capture Asset, Direction, and Duration
 SIGNAL_PATTERNS = [
+    # Pattern 1: Explicit Asset/Expiration/Direction format with Entry time (supports HH:MM or HH:MM:SS)
+    r"ASSET:\s*(?P<asset>[\w\-_]+).*?EXPIRATION:\s*(?P<duration>[MH]\d+|\d+\s*M(IN)?).*?DIRECTION:\s*[^\wA-Za-z]*(?P<direction>CALL|PUT|BUY|SELL|UP|DOWN|COMPRA|VENDA|VERDE|VERMELHO).*?ENTRY:\s*(?P<entry>\d{1,2}:\d{2}(?::\d{2})?)",
     # Pattern 1: Asset Direction Duration (e.g. EURUSD CALL 1M)
     r"(?P<asset>\b[A-Z]{3}/?[A-Z]{3}(?:_OTC| OTC)?\b)\s+(?P<direction>CALL|PUT|BUY|SELL|UP|DOWN|COMPRA|VENDA)\s+(?P<duration>\d+\s*[A-Z]*)",
     # Pattern 2: Direction Asset Duration (e.g. Venda EUR/USD 1 minuto)
     r"(?P<direction>CALL|PUT|BUY|SELL|UP|DOWN|COMPRA|VENDA)\s+(?P<asset>\b[A-Z]{3}/?[A-Z]{3}(?:_OTC| OTC)?\b)\s+(?P<duration>\d+\s*[A-Z]*)",
-    # Pattern 3: Elite Trader Format (specifically looking for asset NOT followed by TRADER, or preceded by emoji)
-    # We look for a 6-letter word that is likely an asset pair
+    # Pattern 3: Elite Trader Format (With Entry)
+    r"(?P<asset>\b(?!TRADER|ELITE)[A-Z]{6}(?:-OTC| OTC|_OTC)?\b).*?(?P<duration>[MH]\d+|\d+\s*M(IN)?).*?(?P<entry>\d{1,2}:\d{2}(?::\d{2})?).*?(?P<direction>CALL|PUT|BUY|SELL|UP|DOWN|COMPRA|VENDA|VERDE|VERMELHO)",
+    # Pattern 4: Elite Trader Format (No Entry fallback)
     r"(?P<asset>\b(?!TRADER|ELITE)[A-Z]{6}(?:-OTC| OTC|_OTC)?\b).*?(?P<duration>[MH]\d+|\d+\s*M(IN)?).*?(?P<direction>CALL|PUT|BUY|SELL|UP|DOWN|COMPRA|VENDA|VERDE|VERMELHO)",
 ]
 
