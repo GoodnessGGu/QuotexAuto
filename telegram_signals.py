@@ -111,9 +111,13 @@ class TelegramSignalBot:
             json.dump(state, f)
 
     async def start(self):
-        logger.info("Initializing Hybrid Mode (User Scout + Bot Controller)...")
+        logger.info("Initializing Hybrid Mode (User Scout + Bot Controller)... [V2.1 Patch]")
         self.quotex = Quotex(email=config.QUOTEX_EMAIL, password=config.QUOTEX_PASSWORD, lang="en")
-        connected, msg = await self.quotex.connect()
+        try:
+            connected, msg = await self.quotex.connect()
+        except Exception as e:
+            return logger.error(f"Critical Quotex connection error: {e}. Check if you need to redeploy!")
+            
         if not connected: return logger.error(f"Quotex fail: {msg}")
         
         # 1. Initialize User Client (The Scout)

@@ -139,7 +139,7 @@ class Browser(Session):
 
     def get_soup(self):
         if not self.response:
-            raise RuntimeError("No response stored. Use send_request() first.")
+            raise RuntimeError("No response stored. [V2.1 Patch] Use send_request() first.")
         return BeautifulSoup(self.response.content, "html.parser")
 
     def get_json(self):
