@@ -158,12 +158,17 @@ class Browser(Session):
         if self.proxies:
             kwargs['proxies'] = self.proxies
 
-        self.response = self.request(
-            method,
-            url,
-            headers=merged_headers,
-            **kwargs
-        )
+        try:
+            self.response = self.request(
+                method,
+                url,
+                headers=merged_headers,
+                **kwargs
+            )
+        except Exception as e:
+            logger.error(f"Request Error ({method} {url}): {e}")
+            # Create a mock-like response object or raise a clear error
+            raise RuntimeError(f"Failed to send request to {url}. Error: {e}")
 
         if self.debug:
             logger.debug(f"→ {method} {url}")
@@ -173,5 +178,8 @@ class Browser(Session):
             logger.debug(f"Cookies: {self.get_cookies()}")
             content_preview = self.response.text[:250].strip().replace('\n', '')
             logger.debug(f"Body (preview): {content_preview} [...]")
+
+        if self.response.status_code == 403:
+            logger.warning(f"Cloudflare Blocking detected (403) for {url}")
 
         return self.response
