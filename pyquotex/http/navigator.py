@@ -138,13 +138,13 @@ class Browser(Session):
         return '; '.join(f'{i.name}={i.value}' for i in self.cookies)
 
     def get_soup(self):
-        if not self.response:
+        if self.response is None:
             raise RuntimeError("No response stored. [V2.1 Patch] Use send_request() first.")
         return BeautifulSoup(self.response.content, "html.parser")
 
     def get_json(self):
-        if not self.response:
-            raise RuntimeError("No response stored.")
+        if self.response is None:
+            raise RuntimeError("No response stored. [V2.1 Patch]")
         try:
             return self.response.json()
         except Exception:
@@ -179,7 +179,9 @@ class Browser(Session):
             content_preview = self.response.text[:250].strip().replace('\n', '')
             logger.debug(f"Body (preview): {content_preview} [...]")
 
-        if self.response.status_code == 403:
-            logger.warning(f"Cloudflare Blocking detected (403) for {url}")
+        if self.response.status_code != 200:
+            logger.warning(f"Response Status: {self.response.status_code} for {url}")
+            if self.response.status_code == 403:
+                logger.warning("Cloudflare Blocking detected (403).")
 
         return self.response
