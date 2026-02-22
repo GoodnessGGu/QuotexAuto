@@ -12,7 +12,7 @@ class Login(Browser):
     url = ""
     cookies = None
     ssid = None
-    base_url = 'qxbroker.io'
+    base_url = 'quotex.io'
     https_base_url = f'https://{base_url}'
 
     def __init__(self, api, *args, **kwargs):
@@ -39,6 +39,8 @@ class Login(Browser):
         self.headers["Sec-Fetch-Dest"] = "document"
         self.headers["Sec-Fetch-Mode"] = "navigate"
         self.headers["Dnt"] = "1"
+        # Pre-visit to establish session
+        self.send_request("GET", f"{self.full_url}/sign-in")
         self.send_request(
             "GET",
             f"{self.full_url}/sign-in/modal/"

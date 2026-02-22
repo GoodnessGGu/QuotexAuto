@@ -216,7 +216,7 @@ class Quotex:
 
     async def connect(self):
         self.api = QuotexAPI(
-            "qxbroker.io",
+            "quotex.io",
             self.email,
             self.password,
             self.lang,
