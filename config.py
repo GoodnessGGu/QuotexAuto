@@ -9,8 +9,9 @@ import sys
 API_ID = os.getenv("API_ID")
 API_HASH = os.getenv("API_HASH")
 BOT_TOKEN = os.getenv("BOT_TOKEN")
+ADMIN_ID = os.getenv("ADMIN_ID")
 CHANNEL_ID = os.getenv("CHANNEL_ID")
-SIGNAL_TIMEZONE = os.getenv("SIGNAL_TIMEZONE", "UTC") # Default to UTC if not set
+SIGNAL_TIMEZONE = os.getenv("SIGNAL_TIMEZONE", "America/Sao_Paulo") # Default to Sao Paulo if not set
 
 # Specific Trading Channels
 CHANNELS = {

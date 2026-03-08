@@ -22,7 +22,8 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 # State persistence
-STATE_FILE = Path("bot_state.json")
+DATA_DIR = Path(os.getenv("DATA_DIR", "."))
+STATE_FILE = DATA_DIR / "bot_state.json"
 
 def load_state():
     # Load all configured channels from config.CHANNELS
@@ -58,12 +59,43 @@ def save_state(state):
     with open(STATE_FILE, 'w') as f:
         json.dump(state, f, indent=4)
 
+
+# ANSI Colors
+CLR = {
+    "HEADER": "\033[95m",
+    "BLUE": "\033[94m",
+    "CYAN": "\033[96m",
+    "GREEN": "\033[92m",
+    "YELLOW": "\033[93m",
+    "RED": "\033[91m",
+    "END": "\033[0m",
+    "BOLD": "\033[1m",
+}
+
+def print_signal_summary(channel_name, asset, time_str, direction):
+    icon = "🟢 UP" if direction.lower() == "call" else "🔴 DOWN"
+    print(f"\n{CLR['CYAN']}{'='*40}{CLR['END']}")
+    print(f"{CLR['BOLD']}📡 NEW SIGNAL DETECTED{CLR['END']}")
+    print(f"{CLR['BLUE']}Source:    {CLR['END']}{channel_name}")
+    print(f"{CLR['BLUE']}Asset:     {CLR['END']}{asset}")
+    print(f"{CLR['BLUE']}Time:      {CLR['END']}{time_str} (UTC-3)")
+    print(f"{CLR['BLUE']}Direction: {CLR['END']}{icon}")
+    print(f"{CLR['CYAN']}{'='*40}{CLR['END']}\n")
+
+def format_seconds(seconds):
+    hours, rem = divmod(int(seconds), 3600)
+    minutes, seconds = divmod(rem, 60)
+    if hours > 0:
+        return f"{hours}h {minutes}m {seconds}s"
+    return f"{minutes}m {seconds}s"
+
 state = load_state()
 
 # Clients
-user_client = TelegramClient('quotex_bot_session', config.API_ID, config.API_HASH)
-bot_client = TelegramClient('interactive_bot_ui_session', config.API_ID, config.API_HASH)
+user_client = TelegramClient(str(DATA_DIR / 'quotex_bot_session'), config.API_ID, config.API_HASH)
+bot_client = TelegramClient(str(DATA_DIR / 'interactive_bot_ui_session'), config.API_ID, config.API_HASH)
 quotex_client = None
+START_TIME = datetime.now()
 
 # Signal Patterns
 SIGNAL_PATTERNS = {
@@ -85,6 +117,7 @@ DIRECTION_MAP = {
 # Tracking
 active_trades = {} # trade_id -> data
 processed_signals = set()
+channel_names = {} # id -> name mapping
 
 async def init_quotex():
     global quotex_client
@@ -96,33 +129,42 @@ async def init_quotex():
         )
         connected, msg = await quotex_client.connect()
         if connected:
-            logger.info("Quotex Connected")
+            print(f"{CLR['GREEN']}{CLR['BOLD']}✅ Quotex Connected Successfully!{CLR['END']}")
             await quotex_client.change_account(state["account_mode"])
         else:
+            print(f"{CLR['RED']}{CLR['BOLD']}❌ Quotex Connection Failed: {msg}{CLR['END']}")
             logger.error(f"Quotex connection failed: {msg}")
 
 # --- LOGIC UTILS ---
 
-async def wait_until(target_time_str):
+async def wait_until(target_time_str, offset_seconds=0):
     try:
-        now = datetime.now().astimezone() 
-        target_time_naive = datetime.strptime(target_time_str, "%H:%M")
         signal_tz = pytz.timezone(config.SIGNAL_TIMEZONE)
+        now_signal_tz = datetime.now(signal_tz)
         
+        target_time_naive = datetime.strptime(target_time_str, "%H:%M")
         target_time = signal_tz.localize(target_time_naive.replace(
-            year=now.year, month=now.month, day=now.day
+            year=now_signal_tz.year, month=now_signal_tz.month, day=now_signal_tz.day
         ))
         
-        target_time_local = target_time.astimezone(now.tzinfo)
+        if target_time < now_signal_tz - timedelta(minutes=1):
+            target_time = target_time + timedelta(days=1)
+            
+        now_local = datetime.now().astimezone()
+        target_time_local = target_time.astimezone(now_local.tzinfo)
         
-        if target_time_local < now:
-            if (now - target_time_local).total_seconds() > 60:
-                logger.warning(f"Signal time {target_time_str} is in the past. Ignoring.")
-                return False
-                
-        wait_seconds = (target_time_local - now).total_seconds()
+        wait_seconds = (target_time_local - now_local).total_seconds() - offset_seconds
+        
+        if wait_seconds < -60:
+            return False # Already passed
+            
         if wait_seconds > 0:
-            logger.info(f"Waiting {wait_seconds:.2f} seconds until {target_time_str} ({config.SIGNAL_TIMEZONE})...")
+            if offset_seconds == 0:
+                print(f"{CLR['YELLOW']}⏳ Precision wait: {wait_seconds:.2f}s remaining...{CLR['END']}")
+            else:
+                readable_wait = format_seconds(wait_seconds)
+                print(f"{CLR['YELLOW']}⏳ Waiting {readable_wait} until warm-up phase...{CLR['END']}")
+            
             await asyncio.sleep(wait_seconds)
         
         return True
@@ -158,21 +200,30 @@ async def check_result(asset, direction, duration, buy_info):
     return "Unknown"
 
 async def execute_martingale_trade(signal):
-    if not state["is_running"]:
-        return
-
     asset = signal['asset']
     direction = signal['direction']
     duration = signal['duration']
-    amount = state["trade_amount"]
+    time_str = signal['time']
     
-    if not await wait_until(signal['time']):
+    # 1. Warm-up Phase (10 seconds before trade)
+    if not await wait_until(time_str, offset_seconds=10):
         return
-
-    # Connection check
+    
+    print(f"{CLR['CYAN']}⚙️ Warm-up: Preparing connection for {asset}...{CLR['END']}")
     await init_quotex()
     if not await quotex_client.check_connect():
         await quotex_client.connect()
+    
+    # Check if bot is still running
+    if not state["is_running"]:
+        logger.info(f"Bot stopped during warm-up. Trade cancelled.")
+        return
+        
+    # 2. Precision Wait (Wait until exactly time_str)
+    if not await wait_until(time_str, offset_seconds=0):
+        return
+    
+    amount = state["trade_amount"]
 
     current_martingale_step = 0
     max_steps = settings.MARTINGALE_STEPS
@@ -209,22 +260,57 @@ async def execute_martingale_trade(signal):
             if current_martingale_step > max_steps:
                 logger.info("Max Martingale steps reached.")
 
-# --- UI HANDLERS ---
-
 @bot_client.on(events.NewMessage(pattern='/start'))
 async def start_handler(event):
     await send_main_menu(event.chat_id)
 
+@bot_client.on(events.NewMessage(pattern='/shutdown'))
+async def shutdown_handler(event):
+    # Check if admin
+    admin_id = int(config.ADMIN_ID) if config.ADMIN_ID else None
+    if event.sender_id != admin_id:
+        await event.reply("⛔ **Unauthorized**: Only the administrator can shutdown the bot.")
+        return
+        
+    await event.reply("🛑 **Shutting down...** Goodbye!")
+    print(f"{CLR['RED']}{CLR['BOLD']}🛑 Shutdown command received from Admin.{CLR['END']}")
+    
+    # Give some time for the message to be sent
+    await asyncio.sleep(2)
+    
+    # Disconnect both clients to exit main()
+    await user_client.disconnect()
+    await bot_client.disconnect()
+
 async def send_main_menu(chat_id):
+    # Main menu now uses Reply Buttons (Keyboard)
     buttons = [
-        [Button.inline("💰 Balance", b"balance"), Button.inline("📊 Status", b"status")],
-        [Button.inline("📡 Channels", b"channels"), Button.inline("⚙️ Settings", b"settings")],
-        [Button.inline("🔄 Switch Account", b"switch_account")],
-        [Button.inline("🛑 Stop Bot" if state["is_running"] else "▶️ Start Bot", b"toggle_running")]
+        [Button.text("💰 Balance"), Button.text("📊 Status")],
+        [Button.text("📡 Channels"), Button.text("🔄 Switch Account")],
+        [Button.text("🛑 Stop Bot" if state["is_running"] else "▶️ Start Bot")]
     ]
+    
     mode = state["account_mode"]
     status_icon = "🟢" if state["is_running"] else "🔴"
-    await bot_client.send_message(chat_id, f"**Quotex Auto Bot** {status_icon}\nMode: `{mode}`\nSelect an option:", buttons=buttons)
+    msg = f"**Quotex Auto Bot** {status_icon}\nMode: `{mode}`\nSelect an option from the keyboard below:"
+    await bot_client.send_message(chat_id, msg, buttons=buttons)
+
+@bot_client.on(events.NewMessage)
+async def reply_handler(event):
+    if event.is_private:
+        text = event.raw_text
+        if text == "💰 Balance":
+            await handle_balance(event)
+        elif text == "📊 Status":
+            await handle_status(event)
+        elif text == "📡 Channels":
+            await handle_channels(event)
+        elif text == "🔄 Switch Account":
+            await handle_switch_account(event)
+        elif "Bot" in text: # Start/Stop
+            state["is_running"] = not state["is_running"]
+            save_state(state)
+            await send_main_menu(event.chat_id)
 
 @bot_client.on(events.CallbackQuery)
 async def callback_handler(event):
@@ -242,48 +328,75 @@ async def callback_handler(event):
             await handle_channels(event)
         elif data == b"switch_account":
             await handle_switch_account(event)
-        elif data == b"toggle_running":
-            state["is_running"] = not state["is_running"]
-            save_state(state)
-            await event.answer(f"Bot {'Started' if state['is_running'] else 'Stopped'}")
-            await send_main_menu(chat_id)
         elif data.startswith(b"ch_toggle_"):
             await handle_toggle_channel(event)
     except Exception as e:
         if "MessageNotModifiedError" in str(e):
-            await event.answer("No changes.")
+            pass 
         else:
             logger.error(f"Error in callback: {e}")
-            await event.answer("An error occurred.", alert=True)
 
 async def handle_balance(event):
     await init_quotex()
     if not quotex_client:
-        await event.answer("Quotex not connected.", alert=True)
+        if hasattr(event, 'answer'):
+            await event.answer("Quotex not connected.", alert=True)
+        else:
+            await event.reply("Quotex not connected.")
         return
     
-    for _ in range(10):
-        if quotex_client.api.account_balance:
-            break
-        await asyncio.sleep(0.5)
-        
-    balance = quotex_client.api.account_balance
-    if balance:
-        demo = balance.get("demoBalance", 0)
-        live = balance.get("liveBalance", 0)
-        mode = state["account_mode"]
-        curr_balance = demo if mode == "PRACTICE" else live
-        msg = f"**Current Balance ({mode})**\n\n💰 Balance: `${curr_balance}`\n📈 Demo: `${demo}`\n💵 Live: `${live}`"
-        await event.edit(msg, buttons=[Button.inline("⬅️ Back", b"main_menu")])
+    # Force a refresh via HTTP API for maximum accuracy
+    try:
+        profile = await quotex_client.get_profile()
+        demo = profile.demo_balance
+        live = profile.live_balance
+    except Exception as e:
+        logger.error(f"Error fetching profile via HTTP: {e}")
+        # Fallback to websocket data if HTTP fails
+        for _ in range(5):
+            if quotex_client.api.account_balance:
+                break
+            await asyncio.sleep(0.5)
+            
+        balance = quotex_client.api.account_balance
+        if balance:
+            demo = balance.get("demoBalance", 0)
+            live = balance.get("liveBalance", 0)
+        else:
+            if hasattr(event, 'answer'):
+                await event.answer("Could not fetch balance.", alert=True)
+            else:
+                await event.reply("Could not fetch balance.")
+            return
+            
+    mode = state["account_mode"]
+    curr_balance = demo if mode == "PRACTICE" else live
+    msg = f"**Current Balance ({mode})**\n\n💰 Balance: `${curr_balance}`\n📈 Demo: `${demo}`\n💵 Live: `${live}`"
+    
+    buttons = [
+        [Button.inline("🔄 Refresh", b"balance")],
+        [Button.inline("⬅️ Back", b"main_menu")]
+    ]
+    
+    if hasattr(event, 'reply') and not isinstance(event, events.CallbackQuery.Event):
+        await event.reply(msg, buttons=buttons)
     else:
-        await event.answer("Could not retrieve balance.", alert=True)
+        await event.edit(msg, buttons=buttons)
 
 async def handle_status(event):
+    now = datetime.now()
+    uptime_delta = now - START_TIME
+    days = uptime_delta.days
+    hours, rem = divmod(uptime_delta.seconds, 3600)
+    minutes, seconds = divmod(rem, 60)
+    uptime_str = f"{days}d {hours}h {minutes}m {seconds}s" if days > 0 else f"{hours}h {minutes}m {seconds}s"
+
+    msg = f"**Bot Status**\n\n⏱ **Uptime**: `{uptime_str}`\n"
+    
     if not active_trades:
-        msg = "No active trades at the moment."
+        msg += "\nNo active trades at the moment."
     else:
-        msg = f"**Active Trades ({len(active_trades)})**\n\n"
-        now = datetime.now()
+        msg += f"\n**Active Trades ({len(active_trades)})**\n"
         for trade_id, trade in active_trades.items():
             time_left = trade['expiry'] - now
             seconds = int(time_left.total_seconds())
@@ -291,7 +404,10 @@ async def handle_status(event):
             timer = f"{seconds // 60:02d}:{seconds % 60:02d}"
             msg += f"🔹 {trade['asset']} | {trade['direction'].upper()} | `${trade['amount']}` | ⏳ {timer}\n"
     
-    await event.edit(msg, buttons=[Button.inline("🔄 Refresh", b"status"), Button.inline("⬅️ Back", b"main_menu")])
+    if hasattr(event, 'reply'):
+        await event.reply(msg)
+    else:
+        await event.edit(msg, buttons=[Button.inline("🔄 Refresh", b"status"), Button.inline("⬅️ Back", b"main_menu")])
 
 async def handle_channels(event):
     buttons = []
@@ -302,11 +418,17 @@ async def handle_channels(event):
     for ch_id in all_channels:
         is_enabled = ch_id in state["enabled_channels"]
         status = "🟢" if is_enabled else "🔴"
-        label = f"{status} {ch_id}"
+        name = channel_names.get(ch_id, str(ch_id))
+        label = f"{status} {name}"
         buttons.append([Button.inline(label, f"ch_toggle_{ch_id}".encode())])
     
     buttons.append([Button.inline("⬅️ Back", b"main_menu")])
-    await event.edit("Manage your signal channels (Toggle ON/OFF):", buttons=buttons)
+    msg_text = "Manage your signal channels (Toggle ON/OFF):"
+    
+    if hasattr(event, 'reply'):
+        await event.reply(msg_text, buttons=buttons)
+    else:
+        await event.edit(msg_text, buttons=buttons)
 
 async def handle_toggle_channel(event):
     ch_id_str = event.data.decode().replace("ch_toggle_", "")
@@ -333,7 +455,11 @@ async def handle_switch_account(event):
     if quotex_client:
         await quotex_client.change_account(new_mode)
     
-    await event.answer(f"Switched to {new_mode} account.", alert=True)
+    msg = f"Switched to {new_mode} account."
+    if hasattr(event, 'answer'):
+        await event.answer(msg, alert=True)
+    else:
+        await event.reply(msg)
     await handle_balance(event)
 
 # --- SIGNAL LISTENER ---
@@ -373,7 +499,12 @@ async def user_handler(event):
                 "duration": settings.DEFAULT_DURATION,
                 "source_format": name
             }
-            logger.info(f"✅ Signal Detected! Channel: {event.chat_id} | Format Matched: {name} | Signal: {signal}")
+            
+            channel_name = channel_names.get(event.chat_id, f"ID: {event.chat_id}")
+            # Print Pretty Summary
+            print_signal_summary(channel_name, signal['asset'], signal['time'], direction)
+            
+            # Start tracking (Signal found, exit loop)
             break
             
     if signal:
@@ -395,9 +526,56 @@ async def main():
     await bot_client.start(bot_token=config.BOT_TOKEN)
     
     me = await bot_client.get_me()
-    logger.info(f"Bot Interface started as @{me.username}")
+    print(f"\n{CLR['HEADER']}{'='*50}{CLR['END']}")
+    print(f"{CLR['BOLD']}🤖 BOT INTERFACE ONLINE{CLR['END']}")
+    print(f"{CLR['BLUE']}Username:  {CLR['END']}@{me.username}")
+    print(f"{CLR['BLUE']}Mode:      {CLR['END']}{state['account_mode']}")
+    print(f"{CLR['BLUE']}Timezone:  {CLR['END']}{config.SIGNAL_TIMEZONE}")
+    print(f"{CLR['HEADER']}{'='*50}{CLR['END']}\n")
+    
+    # Resolve channel names
+    logger.info("Resolving channel names...")
+    async for dialog in user_client.iter_dialogs():
+        if dialog.is_channel:
+            channel_names[dialog.id] = dialog.name
+            # Also handle the -100 prefix case in config
+            channel_names[int(str(dialog.id).replace("-100", ""))] = dialog.name
     
     await init_quotex()
+    
+    # Notify Admin if ADMIN_ID is set
+    if config.ADMIN_ID:
+        try:
+            admin_id = int(config.ADMIN_ID)
+            # Wait for balance to be available
+            for _ in range(10):
+                if quotex_client.api.account_balance:
+                    break
+                await asyncio.sleep(1)
+            
+            balance = quotex_client.api.account_balance or {}
+            demo = balance.get("demoBalance", 0)
+            live = balance.get("liveBalance", 0)
+            mode = state["account_mode"]
+            tz = config.SIGNAL_TIMEZONE
+            channels_count = len(state["enabled_channels"])
+            
+            startup_msg = (
+                "🚀 **Quotex Auto Bot Started!**\n\n"
+                f"💰 **Balance ({mode})**\n"
+                f"🔹 Demo: `${demo}`\n"
+                f"🔹 Live: `${live}`\n\n"
+                f"⚙️ **Settings**\n"
+                f"📍 Timezone: `{tz}`\n"
+                f"📡 Channels: `{channels_count}` active\n"
+                f"🤖 Mode: `{mode}`\n\n"
+                "Monitoring for signals... 📈"
+            )
+            
+            await bot_client.send_message(admin_id, startup_msg)
+            logger.info(f"Detailed notification sent to Admin (ID: {admin_id})")
+        except Exception as e:
+            logger.error(f"Failed to notify Admin: {e}")
     
     logger.info("Bot is running. Press Ctrl+C to stop.")
     await asyncio.gather(

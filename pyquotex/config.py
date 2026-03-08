@@ -38,11 +38,14 @@ def resource_path(relative_path: str | Path) -> Path:
 
 
 def load_session(user_agent):
-    output_file = Path(
-        resource_path(
-            "session.json"
-        )
-    )
+    data_dir_env = os.getenv("DATA_DIR")
+    if data_dir_env:
+        data_dir = Path(data_dir_env)
+        data_dir.mkdir(parents=True, exist_ok=True)
+        output_file = data_dir / "session.json"
+    else:
+        output_file = Path(resource_path("session.json"))
+        
     if os.path.isfile(output_file):
         with open(output_file) as file:
             session_data = json.loads(
@@ -69,11 +72,14 @@ def load_session(user_agent):
 
 
 def update_session(session_data):
-    output_file = Path(
-        resource_path(
-            "session.json"
-        )
-    )
+    data_dir_env = os.getenv("DATA_DIR")
+    if data_dir_env:
+        data_dir = Path(data_dir_env)
+        data_dir.mkdir(parents=True, exist_ok=True)
+        output_file = data_dir / "session.json"
+    else:
+        output_file = Path(resource_path("session.json"))
+        
     session_result = json.dumps(session_data, indent=4)
     output_file.write_text(
         session_result
