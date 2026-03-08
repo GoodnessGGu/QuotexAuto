@@ -33,6 +33,7 @@ def load_state():
         "enabled_channels": config_channels,
         "account_mode": "PRACTICE",
         "trade_amount": settings.INITIAL_AMOUNT,
+        "max_gale": settings.MARTINGALE_STEPS,
         "is_running": True
     }
     if STATE_FILE.exists():
@@ -187,31 +188,33 @@ async def wait_until(target_time_str, offset_seconds=0):
         return False
 
 async def check_result(asset, direction, duration, buy_info):
-    logger.info(f"Monitoring trade for {duration} seconds...")
-    await asyncio.sleep(duration + 2)
+    """Wait for the official server-side trade result using check_win."""
+    trade_id = buy_info.get('id')
+    if not trade_id:
+        logger.error("No trade ID found in buy_info. Cannot check result.")
+        return 'Unknown'
     
-    open_price = buy_info.get('openPrice')
-    if not open_price:
-         return 'Unknown'
-
-    current_price_data = await quotex_client.get_realtime_price(asset)
-    if current_price_data:
-        # realtime_price returns a dict with latest price info if I recall
-        # In main.py it was treated as a list. Let's check.
-        # stable_api.py: return self.api.realtime_price.get(asset, {})
-        # If it's a dict, we need the price field.
-        last_price = current_price_data.get('price')
-        if not last_price and isinstance(current_price_data, list) and len(current_price_data) > 0:
-            last_price = current_price_data[-1].get('price')
-            
-        if last_price:
-            logger.info(f"Open: {open_price}, Close (approx): {last_price}")
-            if direction == "call":
-                 return "Win" if last_price > open_price else "Loss" if last_price < open_price else "Doji"
-            else:
-                 return "Win" if last_price < open_price else "Loss" if last_price > open_price else "Doji"
-    
-    return "Unknown"
+    logger.info(f"Waiting for result on trade {trade_id} (up to {duration + 10}s)...")
+    try:
+        win_value = await asyncio.wait_for(
+            quotex_client.check_win(trade_id),
+            timeout=duration + 30
+        )
+        # win_value: > 0 = Win, == 0 or None = Loss/Doji
+        if win_value is None:
+            return 'Unknown'
+        if float(win_value) > 0:
+            return 'Win'
+        elif float(win_value) == 0:
+            return 'Doji'
+        else:
+            return 'Loss'
+    except asyncio.TimeoutError:
+        logger.error(f"Timeout waiting for result on trade {trade_id}")
+        return 'Unknown'
+    except Exception as e:
+        logger.error(f"Error checking result: {e}")
+        return 'Unknown'
 
 async def execute_martingale_trade(signal):
     asset = signal['asset']
@@ -302,7 +305,7 @@ async def execute_martingale_trade(signal):
     
     amount = state["trade_amount"]
     current_martingale_step = 0
-    max_steps = settings.MARTINGALE_STEPS
+    max_steps = state.get("max_gale", settings.MARTINGALE_STEPS)
     gale_history = []
     
     while current_martingale_step <= max_steps:
@@ -372,6 +375,76 @@ async def execute_martingale_trade(signal):
 @bot_client.on(events.NewMessage(pattern='/start'))
 async def start_handler(event):
     await send_main_menu(event.chat_id)
+
+@bot_client.on(events.NewMessage(pattern=r'/amount(?:\s+(.+))?'))
+async def amount_handler(event):
+    admin_id = get_admin_id()
+    if event.sender_id != admin_id:
+        await event.reply("⛔ Unauthorized.")
+        return
+    match = event.pattern_match.group(1)
+    if not match:
+        curr = state.get("trade_amount", settings.INITIAL_AMOUNT)
+        await event.reply(f"💵 **Current Trade Amount**: `${curr}`\n\nUsage: `/amount 10`")
+        return
+    try:
+        new_amount = float(match.strip())
+        if new_amount <= 0:
+            raise ValueError
+        state["trade_amount"] = new_amount
+        save_state(state)
+        await event.reply(f"✅ **Trade Amount Updated!**\n\n💵 New Amount: `${new_amount}`")
+        print(f"{CLR['GREEN']}💵 Trade amount set to ${new_amount}{CLR['END']}")
+    except ValueError:
+        await event.reply("❌ Invalid amount. Usage: `/amount 10`")
+
+@bot_client.on(events.NewMessage(pattern=r'/gale(?:\s+(.+))?'))
+async def gale_handler(event):
+    admin_id = get_admin_id()
+    if event.sender_id != admin_id:
+        await event.reply("⛔ Unauthorized.")
+        return
+    match = event.pattern_match.group(1)
+    if not match:
+        curr = state.get("max_gale", settings.MARTINGALE_STEPS)
+        await event.reply(f"🔄 **Current Max Gale**: `{curr}`\n\nUsage: `/gale 2` (0 = no gale)")
+        return
+    try:
+        new_gale = int(match.strip())
+        if new_gale < 0:
+            raise ValueError
+        state["max_gale"] = new_gale
+        save_state(state)
+        label = "disabled" if new_gale == 0 else f"{new_gale} gale(s)"
+        await event.reply(f"✅ **Max Gale Updated!**\n\n🔄 Martingale: `{label}`")
+        print(f"{CLR['GREEN']}🔄 Max gale set to {new_gale}{CLR['END']}")
+    except ValueError:
+        await event.reply("❌ Invalid number. Usage: `/gale 2`")
+
+@bot_client.on(events.NewMessage(pattern='/help'))
+async def help_handler(event):
+    amount = state.get("trade_amount", settings.INITIAL_AMOUNT)
+    gale = state.get("max_gale", settings.MARTINGALE_STEPS)
+    mode = state.get("account_mode", "PRACTICE")
+    running = "🟢 Running" if state.get("is_running") else "🔴 Stopped"
+    help_text = (
+        "🤖 **Quotex Auto Bot — Commands**\n"
+        "━━━━━━━━━━━━━━━━━━━━━━━\n"
+        "📋 **General**\n"
+        "  `/start` — Open main menu\n"
+        "  `/help` — Show this message\n\n"
+        "💰 **Settings**\n"
+        f"  `/amount [value]` — Set trade amount *(current: ${amount})*\n"
+        f"  `/gale [n]` — Set max Martingale gales *(current: {gale})*\n\n"
+        "⚙️ **Bot Control**\n"
+        "  `/shutdown` — Gracefully stop the bot\n\n"
+        "📊 **Current Status**\n"
+        f"  Status: {running}\n"
+        f"  Account: `{mode}`\n"
+        "━━━━━━━━━━━━━━━━━━━━━━━\n"
+        "_You can also use the keyboard buttons in the main menu._"
+    )
+    await event.reply(help_text)
 
 @bot_client.on(events.NewMessage(pattern='/shutdown'))
 async def shutdown_handler(event):
