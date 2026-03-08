@@ -118,6 +118,10 @@ DIRECTION_MAP = {
 active_trades = {} # trade_id -> data
 processed_signals = set()
 channel_names = {} # id -> name mapping
+pending_signals = {} # sig_key -> {"cancelled": bool, "msg_id": int}
+
+def get_admin_id():
+    return int(config.ADMIN_ID) if config.ADMIN_ID else None
 
 async def init_quotex():
     global quotex_client
@@ -204,61 +208,156 @@ async def execute_martingale_trade(signal):
     direction = signal['direction']
     duration = signal['duration']
     time_str = signal['time']
+    sig_key = signal.get('sig_key')
+    channel_name = signal.get('channel_name', 'Unknown')
+    admin_id = get_admin_id()
+    notify_msg = None  # The signal notification message
     
-    # 1. Warm-up Phase (10 seconds before trade)
+    dir_icon = "🟢 CALL" if direction == "call" else "🔴 PUT"
+    
+    # --- Send Signal Detected Notification to Admin ---
+    if admin_id and sig_key:
+        # Calculate wait time for display
+        signal_tz = pytz.timezone(config.SIGNAL_TIMEZONE)
+        now_tz = datetime.now(signal_tz)
+        try:
+            target_naive = datetime.strptime(time_str, "%H:%M")
+            target_dt = signal_tz.localize(target_naive.replace(year=now_tz.year, month=now_tz.month, day=now_tz.day))
+            if target_dt < now_tz - timedelta(minutes=1):
+                target_dt += timedelta(days=1)
+            wait_secs = max(0, (target_dt - now_tz).total_seconds())
+            wait_display = format_seconds(wait_secs)
+        except:
+            wait_display = "soon"
+
+        text = (
+            f"📡 **Signal Detected!**\n"
+            f"{'─' * 28}\n"
+            f"📊 **Asset**: `{asset}`\n"
+            f"⏰ **Entry**: `{time_str}`  (in ~{wait_display})\n"
+            f"📈 **Direction**: {dir_icon}\n"
+            f"⏱ **Duration**: `{duration}s`\n"
+            f"{'─' * 28}\n"
+            f"📡 **From**: `{channel_name}`"
+        )
+        cancel_btn = [[Button.inline("❌ Cancel Trade", data=f"cancel_{sig_key}".encode())]]
+        try:
+            notify_msg = await bot_client.send_message(admin_id, text, buttons=cancel_btn)
+        except Exception as e:
+            logger.error(f"Failed to send signal notification: {e}")
+    
+    # --- Wait until warm-up time ---
     if not await wait_until(time_str, offset_seconds=10):
+        if notify_msg:
+            try:
+                await notify_msg.edit(notify_msg.text + "\n\n⚠️ _Signal expired — skipped._", buttons=None)
+            except: pass
+        pending_signals.pop(sig_key, None)
         return
     
+    # Check cancellation
+    if sig_key and pending_signals.get(sig_key, {}).get('cancelled'):
+        print(f"{CLR['YELLOW']}⚠️ Trade for {asset} was cancelled by admin.{CLR['END']}")
+        pending_signals.pop(sig_key, None)
+        return
+
     print(f"{CLR['CYAN']}⚙️ Warm-up: Preparing connection for {asset}...{CLR['END']}")
     await init_quotex()
     if not await quotex_client.check_connect():
         await quotex_client.connect()
     
-    # Check if bot is still running
     if not state["is_running"]:
         logger.info(f"Bot stopped during warm-up. Trade cancelled.")
+        pending_signals.pop(sig_key, None)
         return
         
-    # 2. Precision Wait (Wait until exactly time_str)
+    # --- Precision Wait ---
     if not await wait_until(time_str, offset_seconds=0):
+        pending_signals.pop(sig_key, None)
         return
     
+    # Update notification: Executing
+    if notify_msg:
+        try:
+            await notify_msg.edit(
+                f"⚡ **Executing Trade...**\n"
+                f"{'─' * 28}\n"
+                f"📊 **Asset**: `{asset}`\n"
+                f"📈 **Direction**: {dir_icon}\n"
+                f"📡 **From**: `{channel_name}`",
+                buttons=None
+            )
+        except: pass
+    pending_signals.pop(sig_key, None)
+    
     amount = state["trade_amount"]
-
     current_martingale_step = 0
     max_steps = settings.MARTINGALE_STEPS
+    gale_history = []
     
     while current_martingale_step <= max_steps:
-        logger.info(f"Executing Trade | Step: {current_martingale_step} | Asset: {asset} | Dir: {direction} | Amt: {amount}")
+        step_label = "Entry" if current_martingale_step == 0 else f"Gale {current_martingale_step}"
+        print(f"{CLR['BOLD']}🚀 {step_label} | {asset} | {direction.upper()} | ${amount:.2f}{CLR['END']}")
         
         status, buy_info = await quotex_client.buy(amount, asset, direction, duration)
         
         if not status:
             logger.error(f"Error placing trade: {buy_info}")
-            break 
+            if admin_id:
+                try:
+                    await bot_client.send_message(admin_id, f"❌ **Trade Error** for `{asset}`\n`{buy_info}`")
+                except: pass
+            break
             
         trade_id = buy_info.get('id')
         expiry = datetime.now() + timedelta(seconds=duration)
-        active_trades[trade_id] = {
-            "asset": asset,
-            "direction": direction,
-            "amount": amount,
-            "expiry": expiry
-        }
+        active_trades[trade_id] = {"asset": asset, "direction": direction, "amount": amount, "expiry": expiry}
         
         result = await check_result(asset, direction, duration, buy_info)
         active_trades.pop(trade_id, None)
         
-        logger.info(f"Trade Result: {result}")
-        if result == "Win":
+        gale_history.append({"step": step_label, "amount": amount, "result": result})
+        print(f"{CLR['GREEN'] if result == 'Win' else CLR['RED'] if result == 'Loss' else CLR['YELLOW']}  ↳ {step_label}: {result}{CLR['END']}")
+        
+        if result in ("Win", "Doji"):
             break
-        elif result == "Doji":
-            break 
-        else: # Loss
-            current_martingale_step += 1
-            amount *= settings.MARTINGALE_MULTIPLIER
-            if current_martingale_step > max_steps:
-                logger.info("Max Martingale steps reached.")
+        
+        current_martingale_step += 1
+        amount *= settings.MARTINGALE_MULTIPLIER
+        if current_martingale_step > max_steps:
+            print(f"{CLR['RED']}Max Martingale steps reached.{CLR['END']}")
+    
+    # --- Send Result Summary to Admin ---
+    if admin_id and gale_history:
+        final = gale_history[-1]['result']
+        if final == "Win":
+            result_header = "✅ **WIN**"
+            result_icon = "🟢"
+        elif final == "Doji":
+            result_header = "➖ **DOJI** (Draw)"
+            result_icon = "⚪"
+        else:
+            result_header = "❌ **LOSS**"
+            result_icon = "🔴"
+        
+        gale_lines = ""
+        for g in gale_history:
+            g_icon = "✅" if g['result'] == "Win" else "❌" if g['result'] == "Loss" else "➖"
+            gale_lines += f"  {g_icon} {g['step']}: `${g['amount']:.2f}` → **{g['result']}**\n"
+        
+        summary = (
+            f"{result_icon} **Trade Result: {result_header}**\n"
+            f"{'─' * 28}\n"
+            f"📊 **Asset**: `{asset}`\n"
+            f"📈 **Direction**: {dir_icon}\n"
+            f"📡 **From**: `{channel_name}`\n"
+            f"{'─' * 28}\n"
+            f"📋 **History:**\n{gale_lines}"
+        )
+        try:
+            await bot_client.send_message(admin_id, summary)
+        except Exception as e:
+            logger.error(f"Failed to send trade result: {e}")
 
 @bot_client.on(events.NewMessage(pattern='/start'))
 async def start_handler(event):
@@ -330,6 +429,19 @@ async def callback_handler(event):
             await handle_switch_account(event)
         elif data.startswith(b"ch_toggle_"):
             await handle_toggle_channel(event)
+        elif data.startswith(b"cancel_"):
+            sig_key = data.decode().replace("cancel_", "")
+            if sig_key in pending_signals:
+                pending_signals[sig_key]['cancelled'] = True
+                await event.answer("✅ Trade cancelled!", alert=True)
+                try:
+                    await event.edit(
+                        event.message.text + "\n\n🚫 _Trade cancelled by admin._",
+                        buttons=None
+                    )
+                except: pass
+            else:
+                await event.answer("⚠️ Trade already executing or expired.", alert=True)
     except Exception as e:
         if "MessageNotModifiedError" in str(e):
             pass 
@@ -492,15 +604,16 @@ async def user_handler(event):
             if is_otc and not asset_name.endswith("_otc"):
                 asset_name = f"{asset_name}_otc"
             
+            channel_name = channel_names.get(event.chat_id, f"ID: {event.chat_id}")
             signal = {
                 "asset": asset_name,
                 "time": data['time'],
                 "direction": direction,
                 "duration": settings.DEFAULT_DURATION,
-                "source_format": name
+                "source_format": name,
+                "channel_name": channel_name,
             }
             
-            channel_name = channel_names.get(event.chat_id, f"ID: {event.chat_id}")
             # Print Pretty Summary
             print_signal_summary(channel_name, signal['asset'], signal['time'], direction)
             
@@ -508,12 +621,18 @@ async def user_handler(event):
             break
             
     if signal:
-        sig_key = (signal['asset'], signal['time'], signal['direction'])
+        # Use a string key (safe for dict and Telegram button data)
+        sig_key = f"{signal['asset']}_{signal['time']}_{signal['direction']}"
         if sig_key in processed_signals:
             return
         
         processed_signals.add(sig_key)
-        if len(processed_signals) > 100: processed_signals.pop() # Simple LRU-ish
+        if len(processed_signals) > 100:
+            processed_signals.pop()
+
+        signal['sig_key'] = sig_key
+        # Register in pending_signals so Cancel button works
+        pending_signals[sig_key] = {'cancelled': False}
         
         logger.info(f"🚀 Signal Detected: {signal}")
         asyncio.create_task(execute_martingale_trade(signal))
