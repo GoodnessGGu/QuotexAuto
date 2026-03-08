@@ -89,6 +89,16 @@ def format_seconds(seconds):
         return f"{hours}h {minutes}m {seconds}s"
     return f"{minutes}m {seconds}s"
 
+_DURATION_RE = re.compile(r'(\d+)\s*minute[s]?\s*until\s*expir', re.IGNORECASE)
+
+def parse_duration(text: str) -> int:
+    """Extract duration in seconds from signal text. Falls back to DEFAULT_DURATION."""
+    m = _DURATION_RE.search(text)
+    if m:
+        return int(m.group(1)) * 60
+    return settings.DEFAULT_DURATION
+
+
 state = load_state()
 
 # Clients
@@ -605,17 +615,20 @@ async def user_handler(event):
                 asset_name = f"{asset_name}_otc"
             
             channel_name = channel_names.get(event.chat_id, f"ID: {event.chat_id}")
+            duration = parse_duration(text)  # Extract from signal, fallback to DEFAULT_DURATION
             signal = {
                 "asset": asset_name,
                 "time": data['time'],
                 "direction": direction,
-                "duration": settings.DEFAULT_DURATION,
+                "duration": duration,
                 "source_format": name,
                 "channel_name": channel_name,
             }
             
             # Print Pretty Summary
+            dur_display = format_seconds(duration)
             print_signal_summary(channel_name, signal['asset'], signal['time'], direction)
+            print(f"{CLR['BLUE']}Duration:  {CLR['END']}{dur_display}")
             
             # Start tracking (Signal found, exit loop)
             break
