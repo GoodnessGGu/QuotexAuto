@@ -124,18 +124,8 @@ class Browser(Session):
 
     def get_headers(self):
         self.default_headers = {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36",
-            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
-            "Accept-Language": "en-US,en;q=0.9",
-            "Accept-Encoding": "gzip, deflate",
-            "Sec-Ch-Ua": '"Not A(Brand";v="99", "Google Chrome";v="121", "Chromium";v="121"',
-            "Sec-Ch-Ua-Mobile": "?0",
-            "Sec-Ch-Ua-Platform": '"Windows"',
-            "Sec-Fetch-Dest": "document",
-            "Sec-Fetch-Mode": "navigate",
-            "Sec-Fetch-Site": "none",
-            "Sec-Fetch-User": "?1",
-            "Upgrade-Insecure-Requests": "1"
+            "User-Agent": "Mozilla/5.0 (X11; Ubuntu; Linux x86_64; rv:109.0) "
+                          "Gecko/20100101 Firefox/119.0"
         }
         return self.default_headers
 
@@ -148,13 +138,13 @@ class Browser(Session):
         return '; '.join(f'{i.name}={i.value}' for i in self.cookies)
 
     def get_soup(self):
-        if self.response is None:
-            raise RuntimeError("No response stored. [V2.1 Patch] Use send_request() first.")
+        if not self.response:
+            raise RuntimeError("No response stored. Use send_request() first.")
         return BeautifulSoup(self.response.content, "html.parser")
 
     def get_json(self):
-        if self.response is None:
-            raise RuntimeError("No response stored. [V2.1 Patch]")
+        if not self.response:
+            raise RuntimeError("No response stored.")
         try:
             return self.response.json()
         except Exception:
@@ -168,17 +158,12 @@ class Browser(Session):
         if self.proxies:
             kwargs['proxies'] = self.proxies
 
-        try:
-            self.response = self.request(
-                method,
-                url,
-                headers=merged_headers,
-                **kwargs
-            )
-        except Exception as e:
-            logger.error(f"Request Error ({method} {url}): {e}")
-            # Create a mock-like response object or raise a clear error
-            raise RuntimeError(f"Failed to send request to {url}. Error: {e}")
+        self.response = self.request(
+            method,
+            url,
+            headers=merged_headers,
+            **kwargs
+        )
 
         if self.debug:
             logger.debug(f"→ {method} {url}")
@@ -188,10 +173,5 @@ class Browser(Session):
             logger.debug(f"Cookies: {self.get_cookies()}")
             content_preview = self.response.text[:250].strip().replace('\n', '')
             logger.debug(f"Body (preview): {content_preview} [...]")
-
-        if self.response.status_code != 200:
-            logger.warning(f"Response Status: {self.response.status_code} for {url}")
-            if self.response.status_code == 403:
-                logger.warning("Cloudflare Blocking detected (403).")
 
         return self.response

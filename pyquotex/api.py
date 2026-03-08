@@ -428,8 +428,26 @@ class QuotexAPI(object):
                or global_value.ssl_Mutual_exclusion_write) and no_force_send:
             pass
         global_value.ssl_Mutual_exclusion_write = True
-        self.websocket.send(data)
-        logger.debug(data)
+        
+        # Check if websocket is connected before sending
+        max_retries = 10
+        retry_count = 0
+        while retry_count < max_retries:
+            try:
+                if self.websocket and self.websocket_alive():
+                    self.websocket.send(data)
+                    logger.debug(data)
+                    break
+                else:
+                    logger.warning("Websocket not connected. Waiting for reconnect...")
+            except Exception as e:
+                logger.warning(f"Error sending websocket request: {e}. Retrying...")
+            
+            retry_count += 1
+            time.sleep(0.5)
+        else:
+            logger.error(f"Failed to send websocket request after {max_retries} retries.")
+            
         global_value.ssl_Mutual_exclusion_write = False
 
     async def authenticate(self):

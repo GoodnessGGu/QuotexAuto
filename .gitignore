@@ -8,5 +8,18 @@ venv/
 *.session
 *.session-journal
 session.json
-bot_state.json
 *.log
+bot_state.json
+*.html
+*_files/
+balance_output.txt
+output.txt
+*.json.bak
+session_test_output.txt
+logs.*.json
+*.log
+*.txt
+!requirements.txt
+!README.md
+!quotex telegram_bot plans.txt
+!quotex_bot_execution_plan.txt

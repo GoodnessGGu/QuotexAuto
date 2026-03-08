@@ -1,407 +1,324 @@
 import asyncio
-import os
+import re
 import sys
 from datetime import datetime, timedelta
-import settings
-import config
+import pytz
+from telethon import TelegramClient, events
 from pyquotex.stable_api import Quotex
+import config
+import settings
 
-# Rich Imports
-from rich.console import Console
-from rich.live import Live
-from rich.table import Table
-from rich.layout import Layout
-from rich.console import Group
-from rich import box
+# Regex pattern based on user provided format
+# Example: NZD/CHF;10:55;PUT or NZD/CHF OTC;10:55;PUT or NZD/CHF (OTC);10:55;PUT
+# Also handles spaces: USD/ARS; 17:45; PUT
+SIGNAL_PATTERN = re.compile(r"(?P<asset>[A-Z]{3}/[A-Z]{3})(?P<otc>\s+(?:OTC|\(OTC\)))?\s*;\s*(?P<time>\d{2}:\d{2})\s*;\s*(?P<direction>PUT|CALL)", re.IGNORECASE)
 
-# Re-using settings from your existing configuration
-# Ensure you have settings.py configured
+# Global client variables
+quotex_client = None
+telegram_client = None
+processed_signals = set()
 
-# Strategy Parameters
-SMA_FAST_PERIOD = 3
-SMA_SLOW_PERIOD = 7
-SMA_TREND_PERIOD = 100 
-SENTIMENT_THRESHOLD = 55 
-
-# Stochastic Parameters
-STOCH_K_PERIOD = 14
-STOCH_D_PERIOD = 3
-STOCH_SMOOTH_PERIOD = 3
-STOCH_OVERBOUGHT = 80
-STOCH_OVERSOLD = 20
-
-# Assets to trade
-TARGET_ASSETS = ["EURJPY_otc", "USDPKR_otc", "USDBRL_otc", "USDARS_otc", "EURUSD", 
-]
-
-# Global Status for Dashboard
-# Format: {asset: {"status": "...", "price": "...", "signal": "...", "sentiment": "...", "stoch": "...", "step": 0}}
-ASSET_STATUS = {asset: {"status": "Initializing", "price": "-", "signal": "-", "sentiment": "-", "stoch": "-", "step": 0} for asset in TARGET_ASSETS}
-
-# Trade History: List of dicts {time, asset, type, result, profit}
-TRADE_HISTORY = []
-MAX_HISTORY_ROWS = 10
-
-# Global Vars
-START_TIME = None
-CURRENT_BALANCE = 0.0
-console = Console()
-
-def generate_dashboard():
-    """Generates the main dashboard table + history table."""
-    title = f"🚀 Multi-Asset Strategy Bot | 💰 Balance: ${CURRENT_BALANCE:.2f}"
-    if START_TIME:
-        uptime = datetime.now() - START_TIME
-        upt_str = str(uptime).split('.')[0] # Remove microseconds
-        title += f" | ⏱️ Run Time: {upt_str}"
-
-    # MAIN STATUS TABLE
-    table = Table(title=title, box=box.ROUNDED)
-    table.add_column("Asset", style="cyan", no_wrap=True)
-    table.add_column("Status", style="magenta")
-    table.add_column("Price", style="green")
-    table.add_column("Signal", style="yellow")
-    table.add_column("Stoch", style="dim")
-    table.add_column("Risk", style="red") # Martingale Step/Amount
-    table.add_column("Sent.", style="blue")
-    
-    for asset in TARGET_ASSETS:
-        info = ASSET_STATUS[asset]
+def parse_signal(message_text):
+    """
+    Parses the telegram message to extract signal details.
+    """
+    match = SIGNAL_PATTERN.search(message_text)
+    if match:
+        data = match.groupdict()
+        direction = data['direction'].upper()
+        # Map direction to API expectations
+        direction_str = "call" if direction == "CALL" else "put"
         
-        # Calculate next trade amount for display
-        step = info.get("step", 0)
-        amt = settings.INITIAL_AMOUNT * (settings.MARTINGALE_MULTIPLIER ** step)
-        risk_str = f"${amt} (S:{step})"
+        # Map asset name
+        raw_asset = data['asset'].upper() # e.g. EUR/USD
+        is_otc = bool(data['otc'])
         
-        table.add_row(
-            asset, 
-            info["status"], 
-            str(info["price"]), 
-            info["signal"],
-            info.get("stoch", "-"),
-            risk_str,
-            info["sentiment"]
-        )
+        asset_name = settings.ASSET_MAPPING.get(raw_asset, raw_asset.replace("/", "")) # Fallback to removing slash
         
-    # HISTORY TABLE
-    history_table = Table(title="📜 Recent Trade History", box=box.SIMPLE_HEAD)
-    history_table.add_column("Time", style="dim")
-    history_table.add_column("Asset", style="cyan")
-    history_table.add_column("Type", style="bold")
-    history_table.add_column("Result", style="bold")
-    
-    # Show last N trades
-    for trade in reversed(TRADE_HISTORY[-MAX_HISTORY_ROWS:]):
-        res_style = "green" if "WIN" in trade["result"] else "red" if "LOSS" in trade["result"] else "white"
-        history_table.add_row(
-            trade["time"],
-            trade["asset"],
-            trade["type"].upper(),
-            f"[{res_style}]{trade['result']}[/{res_style}]"
-        )
+        if is_otc:
+            asset_name = f"{asset_name}_otc"
         
-    return Group(table, history_table)
+        return {
+            "asset": asset_name, # e.g. EURUSD or EURUSD_otc
+            "time": data['time'],
+            "direction": direction_str,
+            "duration": settings.DEFAULT_DURATION
+        }
+    return None
 
-async def get_details_sentiment(quotex, asset):
+async def wait_until(target_time_str):
+    """
+    Waits until the specified HH:MM time, handling timezone conversion.
+    Returns True if waited successfully, False if time is in the past (too late).
+    """
     try:
-        market_mood = await quotex.get_realtime_sentiment(asset)
-        if market_mood and 'sentiment' in market_mood:
-            s = market_mood['sentiment']
-            return s.get('buy', 0), s.get('sell', 0)
-    except Exception:
-        pass
-    return 50, 50 
-
-def calculate_sma(prices, period):
-    if len(prices) < period:
-        return []
-    return [sum(prices[i-period:i])/period for i in range(period, len(prices)+1)]
-
-def calculate_stochastic(highs, lows, closes, period, k_smooth, d_smooth):
-    if len(closes) < period:
-        return [], []
-    k_values = []
-    for i in range(period, len(closes) + 1):
-        window_highs = highs[i-period:i]
-        window_lows = lows[i-period:i]
-        curr_close = closes[i-1]
-        highest_high = max(window_highs)
-        lowest_low = min(window_lows)
-        if highest_high == lowest_low: k = 50 
-        else: k = ((curr_close - lowest_low) / (highest_high - lowest_low)) * 100
-        k_values.append(k)
+        # 1. Get current time in local system timezone (timezone aware)
+        # using astimezone() without arguments converts to local system timezone
+        now = datetime.now().astimezone() 
         
-    if k_smooth > 1: smoothed_k = calculate_sma(k_values, k_smooth)
-    else: smoothed_k = k_values
-    d_values = calculate_sma(smoothed_k, d_smooth)
-    return smoothed_k, d_values
-
-async def update_balance(quotex):
-    """Periodically updates global balance."""
-    global CURRENT_BALANCE
-    while True:
-        try:
-            profile = await quotex.get_profile()
-            if profile:
-                 # Debug keys
-                 # console.log(f"Profile Keys: {list(profile.keys())}")
-                 # console.log(f"Demo Balance: {profile.get('demo_balance')}")
-                 # console.log(f"Live Balance: {profile.get('live_balance')}")
-                 
-                 CURRENT_BALANCE = profile.get('demo_balance', 0) if profile.get('is_demo') else profile.get('live_balance', 0)
-                 
-                 # Force update strictly for debug if still 0
-                 if CURRENT_BALANCE == 0:
-                     # Fallback to check if keys are different
-                     if 'demoBalance' in profile: CURRENT_BALANCE = profile['demoBalance']
-                     elif 'balance' in profile: CURRENT_BALANCE = profile['balance']
-        except Exception:
-            pass
-        await asyncio.sleep(10)
-
-async def check_result(quotex, asset, direction, buy_info):
-    try:
-        open_price = buy_info.get('openPrice')
-        outcome = "UNKNOWN"
+        # 2. Parse target time and attach the SIGNAL timezone
+        target_time_naive = datetime.strptime(target_time_str, "%H:%M")
         
-        if not open_price:
-             outcome = "Unknown (No Open)"
+        signal_tz = pytz.timezone(config.SIGNAL_TIMEZONE)
+        
+        # Combine with TODAY's date but attach signal timezone
+        target_time = signal_tz.localize(target_time_naive.replace(
+            year=now.year, month=now.month, day=now.day
+        ))
+        
+        # 3. Convert target time to LOCAL system timezone for comparison
+        target_time_local = target_time.astimezone(now.tzinfo)
+        
+        print(f"DEBUG: Signal Time ({config.SIGNAL_TIMEZONE}): {target_time}, Local Trade Time: {target_time_local}, Now: {now}")
+
+        # If target time is effectively now (within seconds) or future
+        if target_time_local < now:
+            if (now - target_time_local).total_seconds() > 60:
+                print(f"Signal time {target_time_str} ({target_time_local.strftime('%H:%M:%S')} local) is in the past. Ignoring.")
+                return False
+                
+        wait_seconds = (target_time_local - now).total_seconds()
+        if wait_seconds > 0:
+            print(f"Waiting {wait_seconds:.2f} seconds until {target_time_str} (Signal TZ)...")
+            await asyncio.sleep(wait_seconds)
+        
+        return True
+    except Exception as e:
+        print(f"Error in timezone calculation: {e}. Check your SIGNAL_TIMEZONE setting.")
+        return False
+
+async def check_result(asset, direction, duration, buy_info):
+    """
+    Monitors the trade result. 
+    This simplifies the polling logic from examples/trade_bot.py
+    """
+    # Simply wait for the duration + buffer to check profit
+    # Or start polling near the end.
+    # The example polls price to determine win/loss early or at end.
+    
+    print(f"Monitoring trade for {duration} seconds...")
+    await asyncio.sleep(duration + 2) # Wait for expiry
+    
+    # Check balance or last deal to confirm win/loss?
+    # This API seems to lack a direct "get_trade_result_by_id".
+    # We can infer from balance change or assume logic based on price check like in example.
+    
+    # Let's use the price checking logic from the example for higher accuracy
+    open_price = buy_info['openPrice']
+    if not open_price: # Fallback
+         return 'Unknown'
+
+    current_price = await quotex_client.get_realtime_price(asset)
+    # This might return list of recent ticks
+    if current_price:
+        last_price = current_price[-1]['price']
+        print(f"Open: {open_price}, Close (approx): {last_price}")
+        
+        if direction == "call":
+             return "Win" if last_price > open_price else "Loss" if last_price < open_price else "Doji"
         else:
-            needed = 1
-            period = 60
-            candles = await quotex.get_candles(asset, datetime.now().timestamp(), needed, period)
-            if candles:
-                current_price = candles[-1]['close']
-                outcome = "DOJI ⚪"
-                if direction == "call":
-                    if current_price > open_price: outcome = "WIN 🟢"
-                    elif current_price < open_price: outcome = "LOSS 🔴"
-                elif direction == "put":
-                    if current_price < open_price: outcome = "WIN 🟢"
-                    elif current_price > open_price: outcome = "LOSS 🔴"
-                # console.log(f"[{asset}] Debug: {open_price} -> {current_price} = {outcome}")
-            else:
-                 outcome = "Unknown (No Quotes)"
-        
-        console.log(f"[{asset}] Result: {outcome}")
-        
-        # Add to history
-        TRADE_HISTORY.append({
-            "time": datetime.now().strftime("%H:%M:%S"),
-            "asset": asset,
-            "type": direction,
-            "result": outcome
-        })
-        
-        # SMART MARTINGALE LOGIC
-        if "WIN" in outcome:
-            ASSET_STATUS[asset]["step"] = 0
-            console.log(f"[{asset}] Profit! Resetting Martingale to Step 0.")
-        elif "LOSS" in outcome:
-            current_step = ASSET_STATUS[asset]["step"]
-            if current_step < settings.MARTINGALE_STEPS:
-                ASSET_STATUS[asset]["step"] += 1
-                console.log(f"[{asset}] Loss. Increasing Martingale to Step {ASSET_STATUS[asset]['step']}.")
-            else:
-                ASSET_STATUS[asset]["step"] = 0 # Reset if max reached
-                console.log(f"[{asset}] Max Steps Reached. Resetting logic.")
-        # Doji -> Keep same step
-        
-        return outcome
-    except Exception as e:
-        console.log(f"[{asset}] Error checking result: {e}")
-        return "Error"
-
-async def analyze_and_trade(quotex, asset, balance):
-    try:
-        ASSET_STATUS[asset]["status"] = "Fetching Data..."
-        
-        period = 60 
-        needed = SMA_TREND_PERIOD + 150 
-        
-        candles = await quotex.get_candles(asset, datetime.now().timestamp(), needed, period)
-        if not candles:
-            ASSET_STATUS[asset]["status"] = "No Candles"
-            return
-        
-        # Start-of-candle sync logic: analyze finished candles
-        completed_candles = candles[:-1] 
-        if not completed_candles: return
-
-        closes = [c['close'] for c in completed_candles]
-        opens = [c['open'] for c in completed_candles]
-        highs = [c['high'] for c in completed_candles]
-        lows = [c['low'] for c in completed_candles]
-        
-        if len(closes) < SMA_TREND_PERIOD:
-            ASSET_STATUS[asset]["status"] = f"Loading History ({len(closes)}/{SMA_TREND_PERIOD})"
-            return
-
-        # Indicators
-        sma_fast_values = calculate_sma(closes, SMA_FAST_PERIOD)
-        sma_slow_values = calculate_sma(closes, SMA_SLOW_PERIOD)
-        sma_trend_values = calculate_sma(closes, SMA_TREND_PERIOD)
-        k_vals, d_vals = calculate_stochastic(highs, lows, closes, STOCH_K_PERIOD, STOCH_SMOOTH_PERIOD, STOCH_D_PERIOD)
-
-        if not sma_fast_values or not sma_slow_values or not sma_trend_values or not k_vals or not d_vals:
-            ASSET_STATUS[asset]["status"] = "Calculating..."
-            return
-
-        c_now, o_now = closes[-1], opens[-1]
-        c_prev, o_prev = closes[-2], opens[-2]
-        
-        sma_fast = sma_fast_values[-1]
-        sma_slow = sma_slow_values[-1]
-        sma_trend = sma_trend_values[-1]
-        k_fast, d_slow = k_vals[-1], d_vals[-1]
-        
-        ASSET_STATUS[asset]["price"] = f"{c_now:.5f}"
-        ASSET_STATUS[asset]["stoch"] = f"{k_fast:.0f}/{d_slow:.0f}"
-
-        # Pattern
-        is_green = c_now > o_now
-        is_red = c_now < o_now
-        prev_red = c_prev < o_prev
-        prev_green = c_prev > o_prev
-        is_engulfing = abs(c_now - o_now) > abs(c_prev - o_prev)
-
-        signal = None
-        signal_desc = "-"
-        stoch_ok_call = k_fast < STOCH_OVERBOUGHT and k_fast > d_slow
-        stoch_ok_put = k_fast > STOCH_OVERSOLD and k_fast < d_slow
-
-        if is_green and prev_red and c_now > o_prev:
-            if is_engulfing and c_now > sma_fast > sma_slow > sma_trend:
-                if stoch_ok_call:
-                    signal = "call"
-                    signal_desc = "Bull Engulfing + Stoch✅"
-                else: signal_desc = "Call Denied (Stoch)"
-
-        elif is_red and prev_green and c_now < o_prev:
-            if is_engulfing and c_now < sma_fast < sma_slow < sma_trend:
-                if stoch_ok_put:
-                    signal = "put"
-                    signal_desc = "Bear Engulfing + Stoch✅"
-                else: signal_desc = "Put Denied (Stoch)"
-
-        ASSET_STATUS[asset]["signal"] = signal_desc
-
-        if not signal:
-            ASSET_STATUS[asset]["status"] = "Monitoring..."
-            return
-
-        # Sentiment
-        buy_sent, sell_sent = await get_details_sentiment(quotex, asset)
-        ASSET_STATUS[asset]["sentiment"] = f"B:{buy_sent}%"
-        
-        confirmed = False
-        if signal == "call" and buy_sent >= SENTIMENT_THRESHOLD: confirmed = True
-        elif signal == "put" and sell_sent >= SENTIMENT_THRESHOLD: confirmed = True
-        else: ASSET_STATUS[asset]["status"] = f"Sentiment REJECT ({SENTIMENT_THRESHOLD}%)"
-
-        if confirmed:
-            # CALCULATE AMOUNT BASED ON STEP
-            current_step = ASSET_STATUS[asset]["step"]
-            amount = settings.INITIAL_AMOUNT * (settings.MARTINGALE_MULTIPLIER ** current_step)
-            
-            ASSET_STATUS[asset]["status"] = f"EXECUTING {signal.upper()} (${amount})! 🚀"
-            console.log(f"[{asset}] 🚀 EXECUTING {signal.upper()} | Step: {current_step} | Amount: ${amount}")
-            
-            duration = settings.DEFAULT_DURATION
-            status, buy_info = await quotex.buy(amount, asset, signal, duration)
-            
-            if status:
-                console.log(f"[{asset}] ✅ Trade Placed. ID: {buy_info.get('id')}")
-                for i in range(duration, 0, -1):
-                    ASSET_STATUS[asset]["status"] = f"🟢 Trade Active | {i}s ({amount}$)"
-                    await asyncio.sleep(1)
-                
-                ASSET_STATUS[asset]["status"] = "Verifying Result..."
-                await asyncio.sleep(2) 
-                
-                outcome = await check_result(quotex, asset, signal, buy_info)
-                ASSET_STATUS[asset]["status"] = f"Last: {outcome}"
-            else:
-                ASSET_STATUS[asset]["status"] = "Execution Failed ❌"
-                console.log(f"[{asset}] ❌ Trade Failed.")
-                
-    except Exception as e:
-        ASSET_STATUS[asset]["status"] = f"Error: {str(e)[:15]}"
-
-async def monitor_asset(quotex, asset, delay_offset=0):
-    ASSET_STATUS[asset]["status"] = "Starting..."
-    # Initial stagger
-    await asyncio.sleep(delay_offset)
+             return "Win" if last_price < open_price else "Loss" if last_price > open_price else "Doji"
     
-    check = await quotex.get_available_asset(asset, force_open=True)
-    if not check or not check[0]:
-        ASSET_STATUS[asset]["status"] = "Unavailable ⚠️"
-        console.log(f"[{asset}] Warning: Asset unavailable.")
+    return "Unknown"
     
-    while True:
+
+async def execute_martingale_trade(signal):
+    """
+    Executes the trade logic with Martingale.
+    """
+    asset = signal['asset']
+    direction = signal['direction']
+    duration = signal['duration']
+    
+    amount = settings.INITIAL_AMOUNT
+    
+    # Wait for entry time
+    if not await wait_until(signal['time']):
+        return
+
+    async def check_asset_open(asset_name):
+        """Helper to check if valid and open. Returns (is_open, actual_asset_name)"""
         try:
-            now = datetime.now()
-            # Sync to next minute start (xx:01) + offset to stagger load
-            # Base sleep to next minute
-            base_sleep = 60 - now.second + 1
-            if base_sleep > 60: base_sleep = 1
+            check = await quotex_client.get_available_asset(asset_name, force_open=True)
+            if settings.ENABLE_DEBUG_LOGS:
+                print(f"DEBUG: Check {asset_name}: {check}")
+            if not check: return (False, asset_name)
             
-            # Add stagger offset (e.g. 0s, 0.5s, 1s...)
-            total_sleep = base_sleep + delay_offset
+            # Extract actual asset name from response
+            actual_name = asset_name
+            if isinstance(check, (tuple, list)) and len(check) >= 1:
+                actual_name = check[0]  # First element is usually the actual asset name
             
-            ASSET_STATUS[asset]["status"] = f"Wait {total_sleep:.1f}s..."
-            await asyncio.sleep(total_sleep)
+            is_open = False
+            if isinstance(check, (tuple, list)):
+                if len(check) > 2:
+                    is_open = bool(check[2])
+                elif len(check) == 2 and isinstance(check[1], (tuple, list)) and len(check[1]) >= 3:
+                    is_open = bool(check[1][2])
+            else:
+                is_open = bool(check)
             
-            await analyze_and_trade(quotex, asset, 0)
-            
-            # Wait a bit to ensure we don't loop tight if things go fast
-            await asyncio.sleep(2) 
-
-        except asyncio.CancelledError: break
+            return (is_open, actual_name)
         except Exception as e:
-            ASSET_STATUS[asset]["status"] = "Loop Error"
-            await asyncio.sleep(5)
-            if not await quotex.check_connect(): await quotex.connect()
+            print(f"Error checking asset {asset_name}: {e}")
+            return (False, asset_name)
+
+    # Check asset availability with smart fallback
+    is_open, actual_asset = await check_asset_open(asset)
+    
+    # If API returned a different asset name (e.g., USDARS -> USDARS_otc), use it
+    if actual_asset != asset and is_open:
+        print(f"ℹ️ API returned variant: {asset} -> {actual_asset}")
+        asset = actual_asset
+    
+    if not is_open:
+        print(f"Asset {asset} is CLOSED. Attempting fallback...")
+        alt_asset = None
+        if "_otc" in asset:
+            alt_asset = asset.replace("_otc", "")
+        else:
+            alt_asset = f"{asset}_otc"
+            
+        if alt_asset:
+            print(f"Checking fallback asset: {alt_asset}...")
+            is_open_alt, actual_alt = await check_asset_open(alt_asset)
+            if is_open_alt:
+                 print(f"✅ Fallback successful! Switching {asset} -> {actual_alt}")
+                 asset = actual_alt
+            else:
+                 print(f"❌ Fallback asset {alt_asset} is also CLOSED. Aborting trade.")
+                 return
+        else:
+             return
+
+    current_martingale_step = 0
+    max_steps = settings.MARTINGALE_STEPS
+    
+    while current_martingale_step <= max_steps:
+        print(f"Executing Trade | Step: {current_martingale_step} | Asset: {asset} | Dir: {direction} | Amt: {amount}")
+        
+        # Ensure connection
+        if not await quotex_client.check_connect():
+             await quotex_client.connect()
+        
+        status, buy_info = await quotex_client.buy(amount, asset, direction, duration)
+        
+        if not status:
+            print(f"❌ Error placing trade. Status: {status}")
+            if settings.LOG_TRADE_DETAILS:
+                print(f"   Trade Details: Asset={asset}, Amount={amount}, Direction={direction}, Duration={duration}")
+                print(f"   API Response: {buy_info}")
+            
+            # Check if it's an asset availability issue
+            recheck = await check_asset_open(asset)
+            if not recheck:
+                print(f"   Asset {asset} became unavailable during trade attempt.")
+            
+            print("   Aborting this trade attempt.")
+            break 
+            
+        print(f"✅ Trade placed. ID: {buy_info.get('id')}")
+        
+        # Wait for outcome
+        result = await check_result(asset, direction, duration, buy_info)
+        print(f"Trade Result: {result}")
+        
+        if result == "Win":
+            print("Profit! Routine complete.")
+            break
+        elif result == "Doji":
+            print("Doji. Retrying same amount?")
+            # Usually Doji means refund, so we might not increase martingale step or amount
+            # Depending on strategy. Let's just break or retry same.
+            break 
+        else: # Loss
+            print("Loss. preparing Martingale...")
+            current_martingale_step += 1
+            amount *= settings.MARTINGALE_MULTIPLIER
+            # Martingale trade usually happens immediately after previous closes
+            # So next loop iteration will place trade immediately.
+            
+            if current_martingale_step > max_steps:
+                print("Max Martingale steps reached. Stopping.")
+    
 
 async def main():
-    global START_TIME
-    console.print(f"Starting Multi-Asset Strategy Bot: {TARGET_ASSETS}", style="bold green")
-    START_TIME = datetime.now()
+    global quotex_client, telegram_client
     
-    quotex = Quotex(
+    # 1. Initialize Quotex
+    print("Connecting to Quotex...")
+    quotex_client = Quotex(
         email=config.QUOTEX_EMAIL,
         password=config.QUOTEX_PASSWORD,
         lang="en"
     )
-
-    console.print("Connecting...", style="bold yellow")
-    connected, msg = await quotex.connect()
+    connected, msg = await quotex_client.connect()
     if not connected:
-        console.print(f"Connection failed: {msg}", style="bold red")
+        print(f"Failed to connect to Quotex: {msg}")
         return
-    console.print("Connected successfully!", style="bold green")
+    print("Quotex Connected!")
+
+    # 2. Initialize Telegram
+    # 2. Initialize Telegram
+    print("Connecting to Telegram...")
+    print(f"Configured CHANNEL_ID: {config.CHANNEL_ID}")
     
-    tasks = []
-    # Asset Tasks with STAGGER
-    # We stagger them by 0.5 seconds each to avoid flooding API at exact :01 second
-    for i, asset in enumerate(TARGET_ASSETS):
-        tasks.append(asyncio.create_task(monitor_asset(quotex, asset, delay_offset=i * 0.8)))
+    # Using a session file usually creates 'anon.session'
+    telegram_client = TelegramClient('quotex_bot_session', config.API_ID, config.API_HASH)
+    
+    # Listen to ALL messages but filter inside to handle ID format variations robustly
+    @telegram_client.on(events.NewMessage) 
+    async def handler(event):
+        chat_id = event.chat_id
+        text = event.raw_text
         
-    # Balance update task
-    tasks.append(asyncio.create_task(update_balance(quotex)))
+        # Robust ID matching
+        # Telethon might return -100.. for channels, but user might provide positive ID.
+        # We check exact match, negative match, or -100 prefix match.
+        possible_ids = [config.CHANNEL_ID]
+        if isinstance(config.CHANNEL_ID, int):
+            if config.CHANNEL_ID > 0:
+                possible_ids.append(-config.CHANNEL_ID) # -123456
+                possible_ids.append(int(f"-100{config.CHANNEL_ID}")) # -100123456
+            else:
+                # If it's already negative, it might be the full ID
+                pass
+        
+        if chat_id not in possible_ids:
+             # Reduce noise: only print if it looks like a signal or if user really wants to see everything
+             # print(f"DEBUG: Ignoring message from {chat_id} (Not in {possible_ids})")
+             return
+
+        print(f"✅ New Message in Target Channel ({chat_id}): {text[:50]}...")
+        signal = parse_signal(text)
+        if signal:
+            # Dedup check
+            sig_key = (signal['asset'], signal['time'], signal['direction'])
+            if sig_key in processed_signals:
+                print(f"⚠️ Duplicate signal detected (Already processed): {sig_key}. Ignoring.")
+                return
+            
+            processed_signals.add(sig_key)
+            print(f"🚀 Signal Detected: {signal}")
+            
+            # Clean up old signals from cache to prevent memory growth (optional, simple approach)
+            if len(processed_signals) > 100:
+                processed_signals.clear() # crude clearing, or remove if date changed
+                processed_signals.add(sig_key)
+
+            await execute_martingale_trade(signal)
+        else:
+            print(f"⚠️ No valid signal found in message: '{text}'")
+
+    await telegram_client.start()
+    print(f"Telegram Listener Started. Watching for Channel ID: {config.CHANNEL_ID} (and variants)")
+    print("Waiting for signals...")
     
-    try:
-        with Live(generate_dashboard(), refresh_per_second=4) as live:
-            while True:
-                live.update(generate_dashboard())
-                await asyncio.sleep(0.25)
-    except KeyboardInterrupt:
-        console.print("Stopping...", style="bold red")
-    finally:
-        quotex.close()
+    # Run forever
+    await telegram_client.run_until_disconnected()
 
 if __name__ == "__main__":
     try:
         asyncio.run(main())
     except KeyboardInterrupt:
-        print("Exiting...")
+        print("\nExiting...")

@@ -21,7 +21,7 @@ class WebsocketClient(object):
         self.headers = {
             "User-Agent": self.api.session_data.get("user_agent"),
             "Origin": self.api.https_url,
-            "Host": f"ws2.{self.api.host}",
+            "Cookie": self.api.session_data.get("cookies")
         }
 
         websocket.enableTrace(self.api.trace_ws)
@@ -34,7 +34,7 @@ class WebsocketClient(object):
             on_ping=self.on_ping,
             on_pong=self.on_pong,
             header=self.headers,
-            cookie=self.api.session_data.get("cookies")
+            # cookie=self.api.cookies
         )
 
     def on_message(self, wss, message):

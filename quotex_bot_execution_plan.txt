@@ -1,0 +1,80 @@
+QUOTEX TRADING BOT – EXECUTION PLAN
+
+1.  Authentication Layer Purpose: Log into Quotex and obtain the SSID.
+
+Steps: - Send a login request to the Quotex API. - Capture the session
+cookies returned by the server. - Extract the ‘ssid’ cookie from the
+cookies. - Store it temporarily for the bot session.
+
+Flow: Start Bot ↓ Login Request ↓ Receive Cookies ↓ Extract SSID
+
+2.  WebSocket Connection Purpose: Connect to the Quotex trading servers.
+
+Steps: - Connect to the Quotex WebSocket endpoint. - Authenticate using
+the SSID cookie. - Maintain the connection using ping/pong messages.
+
+WebSocket Endpoint Example:
+wss://ws2.quotex.io/socket.io/?EIO=4&transport=websocket
+
+Tools: - websocket-client - asyncio (optional)
+
+3.  Market Data Listener Purpose: Receive real-time price updates.
+
+The bot listens for: - price ticks - asset updates - trade results -
+balance updates
+
+Example message types: ticks candles trade_result balance_update
+
+Flow: WebSocket Connected ↓ Subscribe to asset ↓ Receive price updates
+
+4.  Signal Processing Engine Purpose: Decide when to trade.
+
+Signals may come from: - Telegram channels - Trading algorithms -
+External APIs - Manual commands
+
+Example Signal: Asset: EURUSD Direction: CALL Amount: $10 Duration: 60s
+
+Flow: Receive Signal ↓ Parse Signal ↓ Validate Asset ↓ Send Trade
+
+5.  Trade Execution Engine Purpose: Send trade orders.
+
+Example trade event: trade/open
+
+Parameters: - asset - amount - direction (call or put) - duration
+
+Flow: Signal Received ↓ Build Trade Payload ↓ Send WebSocket Message ↓
+Trade Executed
+
+6.  Trade Result Tracker Purpose: Monitor trade outcomes.
+
+The bot tracks: - win - loss - draw - updated balance
+
+Flow: Trade Sent ↓ Listen for trade_result ↓ Update statistics
+
+7.  Risk Management
+
+Controls that can be implemented: - Martingale - Stop loss - Daily
+profit target - Maximum trades per session
+
+Example logic: Loss → Increase stake Win → Reset stake
+
+8.  Auto-Recovery System
+
+Possible failures: - WebSocket disconnect - SSID expiration - Network
+issues
+
+Recovery flow: Connection Lost ↓ Reconnect WebSocket ↓ If SSID expired ↓
+Login again
+
+9.  Deployment
+
+The bot can run on: - Azure VM - VPS - Railway - Local machine
+
+Typical deployment structure:
+
+Azure VM ↓ Python Bot ↓ Telegram Signals ↓ Quotex Execution
+
+10. Final Architecture
+
+Telegram Signals ↓ Signal Processor ↓ Trade Execution Engine ↓ WebSocket
+Connection ↓ Quotex Server

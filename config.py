@@ -8,9 +8,17 @@ import sys
 # Telegram Credentials
 API_ID = os.getenv("API_ID")
 API_HASH = os.getenv("API_HASH")
-TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")  # Bot Token from BotFather
+BOT_TOKEN = os.getenv("BOT_TOKEN")
 CHANNEL_ID = os.getenv("CHANNEL_ID")
 SIGNAL_TIMEZONE = os.getenv("SIGNAL_TIMEZONE", "UTC") # Default to UTC if not set
+
+# Specific Trading Channels
+CHANNELS = {
+    "elite_trader": -1001891254432,
+    "magic_trader": -1001940077808,
+    "dream_signals": -1002078184249,
+    "test_channel": -1003373351023  # Alburquerque
+}
 
 # Try to convert CHANNEL_ID to int if it looks like one
 if CHANNEL_ID and (CHANNEL_ID.isdigit() or (CHANNEL_ID.startswith('-') and CHANNEL_ID[1:].isdigit())):
@@ -35,7 +43,3 @@ if not API_HASH or API_HASH == "your_api_hash_here":
 # Quotex Credentials
 QUOTEX_EMAIL = os.getenv("QUOTEX_EMAIL")
 QUOTEX_PASSWORD = os.getenv("QUOTEX_PASSWORD")
-
-# Session Persistence (Railway/Headless)
-TELEGRAM_STRING_SESSION = os.getenv("TELEGRAM_STRING_SESSION")
-QUOTEX_SESSION_JSON = os.getenv("QUOTEX_SESSION_JSON")
