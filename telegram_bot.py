@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytz
 from telethon import TelegramClient, events, Button
+from telethon.sessions import StringSession
 from pyquotex.stable_api import Quotex
 
 import config
@@ -104,8 +105,17 @@ def parse_duration(text: str) -> int:
 state = load_state()
 
 # Clients
-user_client = TelegramClient(str(DATA_DIR / 'quotex_bot_session'), config.API_ID, config.API_HASH)
-bot_client = TelegramClient(str(DATA_DIR / 'interactive_bot_ui_session'), config.API_ID, config.API_HASH)
+user_sess = config.TELEGRAM_USER_SESSION or str(DATA_DIR / 'quotex_bot_session')
+bot_sess = config.TELEGRAM_BOT_SESSION or str(DATA_DIR / 'interactive_bot_ui_session')
+
+user_client = TelegramClient(
+    StringSession(user_sess) if config.TELEGRAM_USER_SESSION else user_sess, 
+    config.API_ID, config.API_HASH
+)
+bot_client = TelegramClient(
+    StringSession(bot_sess) if config.TELEGRAM_BOT_SESSION else bot_sess, 
+    config.API_ID, config.API_HASH
+)
 quotex_client = None
 START_TIME = datetime.now()
 
