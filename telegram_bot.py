@@ -308,6 +308,21 @@ async def execute_martingale_trade(signal):
     max_steps = state.get("max_gale", settings.MARTINGALE_STEPS)
     gale_history = []
     
+    # --- Resolve final asset (magic_trader: check real pair, fallback to OTC) ---
+    source_format = signal.get('source_format', '')
+    if source_format == 'magic_trader':
+        resolved_asset, asset_open = await quotex_client.get_available_asset(asset, force_open=True)
+        if resolved_asset != asset:
+            print(f"{CLR['YELLOW']}⚠️ {asset} is closed. Switching to {resolved_asset}{CLR['END']}")
+            if admin_id:
+                try:
+                    await bot_client.send_message(
+                        admin_id,
+                        f"⚠️ **Asset Switch**\n`{asset}` is closed — trading `{resolved_asset}` instead."
+                    )
+                except: pass
+            asset = resolved_asset
+    
     while current_martingale_step <= max_steps:
         step_label = "Entry" if current_martingale_step == 0 else f"Gale {current_martingale_step}"
         print(f"{CLR['BOLD']}🚀 {step_label} | {asset} | {direction.upper()} | ${amount:.2f}{CLR['END']}")
