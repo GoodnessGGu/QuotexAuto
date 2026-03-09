@@ -218,7 +218,7 @@ async def check_result(asset, direction, duration, buy_info):
         logger.error(f"Error checking result: {e}")
         return 'Unknown'
 
-async def execute_martingale_trade(signal):
+async def execute_martingale_trade(signal, silent=False):
     asset = signal['asset']
     direction = signal['direction']
     duration = signal['duration']
@@ -231,7 +231,7 @@ async def execute_martingale_trade(signal):
     dir_icon = "🟢 CALL" if direction == "call" else "🔴 PUT"
     
     # --- Send Signal Detected Notification to Admin ---
-    if admin_id and sig_key:
+    if admin_id and sig_key and not silent:
         # Calculate wait time for display
         signal_tz = pytz.timezone(config.SIGNAL_TIMEZONE)
         now_tz = datetime.now(signal_tz)
@@ -473,6 +473,23 @@ async def gale_handler(event):
     except ValueError:
         await event.reply("❌ Invalid number. Usage: `/gale 2`")
 
+@bot_client.on(events.NewMessage(pattern=r'/signals(?:\s+([\s\S]+))?'))
+async def signals_dm_handler(event):
+    admin_id = get_admin_id()
+    if event.sender_id != admin_id:
+        await event.reply("⛔ Unauthorized.")
+        return
+    
+    text = event.pattern_match.group(1)
+    if not text:
+        await event.reply("📖 **Usage**: `/signals [list of signals]`\n\nExample:\n`/signals 14:15;USDCHF;PUT;5`")
+        return
+    
+    # We can just reuse the logic from user_handler by calling it or refactoring it
+    # For simplicity, we'll let user_handler detect it as a regular message if it matches patterns
+    # But since it's a command, pattern.finditer(text) will work.
+    await process_text_signals(text, event, is_dm=True)
+
 @bot_client.on(events.NewMessage(pattern='/help'))
 async def help_handler(event):
     amount = state.get("trade_amount", settings.INITIAL_AMOUNT)
@@ -485,6 +502,8 @@ async def help_handler(event):
         "📋 **General**\n"
         "  `/start` — Open main menu\n"
         "  `/help` — Show this message\n\n"
+        "📥 **Manual Entry**\n"
+        "  `/signals [list]` — Paste signals directly\n\n"
         "💰 **Settings**\n"
         f"  `/amount [value]` — Set trade amount *(current: ${amount})*\n"
         f"  `/gale [n]` — Set max Martingale gales *(current: {gale})*\n\n"
@@ -784,7 +803,9 @@ async def user_handler(event):
     if event.chat_id not in state["enabled_channels"]:
         return
     
-    text = event.raw_text
+    await process_text_signals(event.raw_text, event)
+
+async def process_text_signals(text, event, is_dm=False):
     detected_signals = []
     
     for name, pattern in SIGNAL_PATTERNS.items():
@@ -803,9 +824,9 @@ async def user_handler(event):
             if is_otc and not asset_name.endswith("_otc"):
                 asset_name = f"{asset_name}_otc"
             
-            channel_name = channel_names.get(event.chat_id, f"ID: {event.chat_id}")
+            channel_name = "Direct /signals" if is_dm else channel_names.get(event.chat_id, f"ID: {event.chat_id}")
             
-            # Duration: use from match if available, else parse from text, else use default
+            # Duration
             if 'duration' in data:
                 duration = int(data['duration']) * 60
             else:
@@ -822,9 +843,11 @@ async def user_handler(event):
             detected_signals.append(sig)
 
     if not detected_signals:
+        if is_dm:
+            await event.reply("❌ No valid signals found in your message.")
         return
 
-    # Deduplicate and sort by time
+    # Deduplicate
     unique_signals = []
     seen_keys = set()
     for sig in detected_signals:
@@ -834,24 +857,21 @@ async def user_handler(event):
             seen_keys.add(sig_key)
 
     if not unique_signals:
+        if is_dm:
+            await event.reply("⚠️ All signals in this message were already processed.")
         return
 
-    # Sort by time
-    def get_time_obj(t_str):
-        try:
-            return datetime.strptime(t_str, "%H:%M")
-        except:
-            return datetime.now()
-    
-    unique_signals.sort(key=lambda s: get_time_obj(s['time']))
+    # Sort
+    unique_signals.sort(key=lambda s: datetime.strptime(s['time'], "%H:%M") if ":" in s['time'] else datetime.now())
 
-    # Batch summary for admin
+    # Mode: if > 1 signals, use SILENT mode (summary only)
+    is_batch = len(unique_signals) > 1
+    
     admin_id = get_admin_id()
     if admin_id:
         num_sigs = len(unique_signals)
         first_sig = unique_signals[0]
         
-        # Calculate time to next signal
         signal_tz = pytz.timezone(config.SIGNAL_TIMEZONE)
         now_tz = datetime.now(signal_tz)
         target_naive = datetime.strptime(first_sig['time'], "%H:%M")
@@ -862,7 +882,7 @@ async def user_handler(event):
         wait_display = format_seconds(wait_secs)
 
         summary_text = (
-            f"📥 **Batch Received!**\n"
+            f"📥 **Signals Received!**\n"
             f"━━━━━━━━━━━━━━━━━━━━━━━\n"
             f"📊 **Signals Found**: `{num_sigs}`\n"
             f"⏳ **Next Signal**: `{first_sig['time']}` (in ~{wait_display})\n"
@@ -872,7 +892,7 @@ async def user_handler(event):
         try:
             await bot_client.send_message(admin_id, summary_text)
         except Exception as e:
-            logger.error(f"Failed to send batch summary: {e}")
+            logger.error(f"Failed to send summary: {e}")
 
     # Process each signal
     for sig in unique_signals:
@@ -884,13 +904,13 @@ async def user_handler(event):
         sig['sig_key'] = sig_key
         pending_signals[sig_key] = {'cancelled': False}
         
-        # Print Pretty Summary
+        # Print Pretty Summary for terminal
         dur_display = format_seconds(sig['duration'])
         print_signal_summary(sig['channel_name'], sig['asset'], sig['time'], sig['direction'])
         print(f"{CLR['BLUE']}Duration:  {CLR['END']}{dur_display}")
         
-        logger.info(f"🚀 Scheduling Signal: {sig}")
-        asyncio.create_task(execute_martingale_trade(sig))
+        # Schedule with silent=is_batch
+        asyncio.create_task(execute_martingale_trade(sig, silent=is_batch))
 
 # --- MAIN ---
 
