@@ -34,7 +34,8 @@ def load_state():
         "account_mode": "PRACTICE",
         "trade_amount": settings.INITIAL_AMOUNT,
         "max_gale": settings.MARTINGALE_STEPS,
-        "is_running": True
+        "is_running": True,
+        "trade_history": []
     }
     if STATE_FILE.exists():
         try:
@@ -401,6 +402,28 @@ async def execute_martingale_trade(signal):
         except Exception as e:
             logger.error(f"Failed to send trade result: {e}")
 
+    # --- Log to persistent history ---
+    if gale_history:
+        final_result = gale_history[-1]['result']
+        history_entry = {
+            "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "asset": asset,
+            "direction": direction,
+            "channel": channel_name,
+            "result": final_result,
+            "steps": len(gale_history) - 1, # 0 = Entry, 1 = Gale 1, etc.
+            "history": gale_history
+        }
+        if "trade_history" not in state:
+            state["trade_history"] = []
+        state["trade_history"].append(history_entry)
+        
+        # Keep last 100 trades to avoid massive state file
+        if len(state["trade_history"]) > 100:
+            state["trade_history"] = state["trade_history"][-100:]
+            
+        save_state(state)
+
 @bot_client.on(events.NewMessage(pattern='/start'))
 async def start_handler(event):
     await send_main_menu(event.chat_id)
@@ -498,7 +521,7 @@ async def send_main_menu(chat_id):
     buttons = [
         [Button.text("💰 Balance"), Button.text("📊 Status")],
         [Button.text("📡 Channels"), Button.text("🔄 Switch Account")],
-        [Button.text("🛑 Stop Bot" if state["is_running"] else "▶️ Start Bot")]
+        [Button.text("📜 History"), Button.text("🛑 Stop Bot" if state["is_running"] else "▶️ Start Bot")]
     ]
     
     mode = state["account_mode"]
@@ -514,6 +537,8 @@ async def reply_handler(event):
             await handle_balance(event)
         elif text == "📊 Status":
             await handle_status(event)
+        elif text == "📜 History":
+            await handle_history(event)
         elif text == "📡 Channels":
             await handle_channels(event)
         elif text == "🔄 Switch Account":
@@ -535,6 +560,8 @@ async def callback_handler(event):
             await handle_balance(event)
         elif data == b"status":
             await handle_status(event)
+        elif data == b"history":
+            await handle_history(event)
         elif data == b"channels":
             await handle_channels(event)
         elif data == b"switch_account":
@@ -685,6 +712,67 @@ async def handle_switch_account(event):
     else:
         await event.reply(msg)
     await handle_balance(event)
+
+async def handle_history(event):
+    history = state.get("trade_history", [])
+    if not history:
+        msg = "📜 **Trade History**\n\nNo trades logged yet. Start the bot and wait for signals!"
+        if hasattr(event, 'reply'):
+            await event.reply(msg)
+        else:
+            await event.edit(msg, buttons=[Button.inline("⬅️ Back", b"main_menu")])
+        return
+
+    total = len(history)
+    wins = sum(1 for t in history if t['result'] == 'Win')
+    losses = sum(1 for t in history if t['result'] == 'Loss')
+    dojis = sum(1 for t in history if t['result'] == 'Doji')
+    
+    # Calculate Straight Wins vs Gale Wins
+    straight_wins = sum(1 for t in history if t['result'] == 'Win' and t['steps'] == 0)
+    gale_wins = wins - straight_wins
+    
+    winrate = (wins / total * 100) if total > 0 else 0
+    
+    # Statistics per Channel
+    channel_stats = {}
+    for t in history:
+        chan = t['channel']
+        if chan not in channel_stats:
+            channel_stats[chan] = {"total": 0, "wins": 0}
+        channel_stats[chan]["total"] += 1
+        if t['result'] == 'Win':
+            channel_stats[chan]["wins"] += 1
+            
+    chan_msg = ""
+    # Sort channels by winrate
+    sorted_channels = sorted(channel_stats.items(), key=lambda x: (x[1]['wins']/x[1]['total']), reverse=True)
+    for chan, s in sorted_channels:
+        wr = (s['wins'] / s['total'] * 100)
+        chan_msg += f"🔹 `{chan}`: **{wr:.1f}%** ({s['wins']}/{s['total']})\n"
+
+    msg = (
+        f"📜 **Trade Performance (Last {total} trades)**\n"
+        f"━━━━━━━━━━━━━━━━━━━━━━━\n"
+        f"🎯 **Total Winrate**: `{winrate:.1f}%`\n"
+        f"✅ Wins: `{wins}`  |  ❌ Losses: `{losses}`  |  ⚪ Dojis: `{dojis}`\n\n"
+        f"🚀 **Win Breakdown:**\n"
+        f"  • Straight Wins: `{straight_wins}`\n"
+        f"  • Gale Wins: `{gale_wins}`\n\n"
+        f"📡 **Accuracy per Channel:**\n"
+        f"{chan_msg}"
+        f"━━━━━━━━━━━━━━━━━━━━━━━"
+    )
+    
+    buttons = [
+        [Button.inline("🔄 Refresh", b"history")],
+        [Button.inline("⬅️ Back", b"main_menu")]
+    ]
+    
+    if hasattr(event, 'reply'):
+        await event.reply(msg, buttons=buttons)
+    else:
+        await event.edit(msg, buttons=buttons)
 
 # --- SIGNAL LISTENER ---
 
