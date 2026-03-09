@@ -16,7 +16,6 @@ session_test_output.txt
 logs.*.json
 *.log
 *.txt
-*.session
 !requirements.txt
 !README.md
 !quotex telegram_bot plans.txt
