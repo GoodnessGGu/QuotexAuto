@@ -110,9 +110,10 @@ START_TIME = datetime.now()
 
 # Signal Patterns
 SIGNAL_PATTERNS = {
-    "magic_trader": re.compile(r"(?P<asset>[A-Z]{3}/[A-Z]{3})\s*;\s*(?P<time>\d{2}:\d{2})\s*;\s*(?P<direction>PUT|CALL|BUY|SELL|UP|DOWN)", re.IGNORECASE),
+    "list_signals": re.compile(r"(?P<time>\d{2}:\d{2});(?P<asset>[A-Z]{3,8}(?:-OTC)?);(?P<direction>UP|DOWN|PUT|CALL|BUY|SELL);(?P<duration>\d+)", re.IGNORECASE),
+    "magic_trader": re.compile(r"(?P<asset>[A-Z]{3,5}/[A-Z]{3,5})\s*;\s*(?P<time>\d{2}:\d{2})\s*;\s*(?P<direction>PUT|CALL|BUY|SELL|UP|DOWN)", re.IGNORECASE),
     "dream_signals": re.compile(r"(?P<asset>[A-Z]{6}-OTC)\s+(?P<time>\d{2}:\d{2}):(?P<direction>UP|DOWN|PUT|CALL|BUY|SELL)", re.IGNORECASE),
-    "elite_trader": re.compile(r"Asset:\s*(?P<asset>[A-Z]{3}/[A-Z]{3})\s*(?P<otc>\(OTC\))?[\s\S]*Direction:.*?(?P<direction>BUY|SELL|UP|DOWN|CALL|PUT)[\s\S]*Entry:\s*(?P<time>\d{2}:\d{2})", re.IGNORECASE),
+    "elite_trader": re.compile(r"Asset:\s*(?P<asset>[A-Z]{3,5}/[A-Z]{3,5})\s*(?P<otc>\(OTC\))?[\s\S]*Direction:.*?(?P<direction>BUY|SELL|UP|DOWN|CALL|PUT)[\s\S]*Entry:\s*(?P<time>\d{2}:\d{2})", re.IGNORECASE),
 }
 
 # Direction Mapping
@@ -327,6 +328,19 @@ async def execute_martingale_trade(signal):
         step_label = "Entry" if current_martingale_step == 0 else f"Gale {current_martingale_step}"
         print(f"{CLR['BOLD']}🚀 {step_label} | {asset} | {direction.upper()} | ${amount:.2f}{CLR['END']}")
         
+        # Update notification for Gale steps
+        if current_martingale_step > 0 and notify_msg:
+            try:
+                await notify_msg.edit(
+                    f"🔄 **Martingale Step: {current_martingale_step}**\n"
+                    f"{'─' * 28}\n"
+                    f"📊 **Asset**: `{asset}`\n"
+                    f"📈 **Direction**: {dir_icon}\n"
+                    f"💰 **Amount**: `${amount:.2f}`\n"
+                    f"📡 **From**: `{channel_name}`"
+                )
+            except: pass
+
         status, buy_info = await quotex_client.buy(amount, asset, direction, duration)
         
         if not status:
@@ -683,11 +697,10 @@ async def user_handler(event):
         return
     
     text = event.raw_text
+    detected_signals = []
     
-    signal = None
     for name, pattern in SIGNAL_PATTERNS.items():
-        match = pattern.search(text)
-        if match:
+        for match in pattern.finditer(text):
             data = match.groupdict()
             direction_raw = data['direction'].upper()
             direction = DIRECTION_MAP.get(direction_raw, "call")
@@ -703,8 +716,14 @@ async def user_handler(event):
                 asset_name = f"{asset_name}_otc"
             
             channel_name = channel_names.get(event.chat_id, f"ID: {event.chat_id}")
-            duration = parse_duration(text)  # Extract from signal, fallback to DEFAULT_DURATION
-            signal = {
+            
+            # Duration: use from match if available, else parse from text, else use default
+            if 'duration' in data:
+                duration = int(data['duration']) * 60
+            else:
+                duration = parse_duration(text)
+                
+            sig = {
                 "asset": asset_name,
                 "time": data['time'],
                 "direction": direction,
@@ -712,31 +731,78 @@ async def user_handler(event):
                 "source_format": name,
                 "channel_name": channel_name,
             }
-            
-            # Print Pretty Summary
-            dur_display = format_seconds(duration)
-            print_signal_summary(channel_name, signal['asset'], signal['time'], direction)
-            print(f"{CLR['BLUE']}Duration:  {CLR['END']}{dur_display}")
-            
-            # Start tracking (Signal found, exit loop)
-            break
-            
-    if signal:
-        # Use a string key (safe for dict and Telegram button data)
-        sig_key = f"{signal['asset']}_{signal['time']}_{signal['direction']}"
-        if sig_key in processed_signals:
-            return
+            detected_signals.append(sig)
+
+    if not detected_signals:
+        return
+
+    # Deduplicate and sort by time
+    unique_signals = []
+    seen_keys = set()
+    for sig in detected_signals:
+        sig_key = f"{sig['asset']}_{sig['time']}_{sig['direction']}"
+        if sig_key not in seen_keys and sig_key not in processed_signals:
+            unique_signals.append(sig)
+            seen_keys.add(sig_key)
+
+    if not unique_signals:
+        return
+
+    # Sort by time
+    def get_time_obj(t_str):
+        try:
+            return datetime.strptime(t_str, "%H:%M")
+        except:
+            return datetime.now()
+    
+    unique_signals.sort(key=lambda s: get_time_obj(s['time']))
+
+    # Batch summary for admin
+    admin_id = get_admin_id()
+    if admin_id:
+        num_sigs = len(unique_signals)
+        first_sig = unique_signals[0]
         
+        # Calculate time to next signal
+        signal_tz = pytz.timezone(config.SIGNAL_TIMEZONE)
+        now_tz = datetime.now(signal_tz)
+        target_naive = datetime.strptime(first_sig['time'], "%H:%M")
+        target_dt = signal_tz.localize(target_naive.replace(year=now_tz.year, month=now_tz.month, day=now_tz.day))
+        if target_dt < now_tz - timedelta(minutes=1):
+            target_dt += timedelta(days=1)
+        wait_secs = max(0, (target_dt - now_tz).total_seconds())
+        wait_display = format_seconds(wait_secs)
+
+        summary_text = (
+            f"📥 **Batch Received!**\n"
+            f"━━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"📊 **Signals Found**: `{num_sigs}`\n"
+            f"⏳ **Next Signal**: `{first_sig['time']}` (in ~{wait_display})\n"
+            f"📡 **Source**: `{unique_signals[0]['channel_name']}`\n"
+            f"━━━━━━━━━━━━━━━━━━━━━━━"
+        )
+        try:
+            await bot_client.send_message(admin_id, summary_text)
+        except Exception as e:
+            logger.error(f"Failed to send batch summary: {e}")
+
+    # Process each signal
+    for sig in unique_signals:
+        sig_key = f"{sig['asset']}_{sig['time']}_{sig['direction']}"
         processed_signals.add(sig_key)
         if len(processed_signals) > 100:
             processed_signals.pop()
 
-        signal['sig_key'] = sig_key
-        # Register in pending_signals so Cancel button works
+        sig['sig_key'] = sig_key
         pending_signals[sig_key] = {'cancelled': False}
         
-        logger.info(f"🚀 Signal Detected: {signal}")
-        asyncio.create_task(execute_martingale_trade(signal))
+        # Print Pretty Summary
+        dur_display = format_seconds(sig['duration'])
+        print_signal_summary(sig['channel_name'], sig['asset'], sig['time'], sig['direction'])
+        print(f"{CLR['BLUE']}Duration:  {CLR['END']}{dur_display}")
+        
+        logger.info(f"🚀 Scheduling Signal: {sig}")
+        asyncio.create_task(execute_martingale_trade(sig))
 
 # --- MAIN ---
 
