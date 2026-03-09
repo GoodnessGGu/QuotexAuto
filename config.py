@@ -13,6 +13,7 @@ ADMIN_ID = os.getenv("ADMIN_ID")
 CHANNEL_ID = os.getenv("CHANNEL_ID")
 TELEGRAM_USER_SESSION = os.getenv("TELEGRAM_USER_SESSION")
 TELEGRAM_BOT_SESSION = os.getenv("TELEGRAM_BOT_SESSION")
+QUOTEX_SESSION_JSON = os.getenv("QUOTEX_SESSION_JSON")
 SIGNAL_TIMEZONE = os.getenv("SIGNAL_TIMEZONE", "America/Sao_Paulo") # Default to Sao Paulo if not set
 
 # Specific Trading Channels

@@ -149,6 +149,16 @@ def get_admin_id():
 async def init_quotex():
     global quotex_client
     if not quotex_client:
+        # Handle environment-based session for Railway
+        if config.QUOTEX_SESSION_JSON:
+            try:
+                session_data = json.loads(config.QUOTEX_SESSION_JSON)
+                with open("session.json", "w") as f:
+                    json.dump(session_data, f, indent=4)
+                logger.info("Quotex session restored from environment variable.")
+            except Exception as e:
+                logger.error(f"Failed to load QUOTEX_SESSION_JSON: {e}")
+
         quotex_client = Quotex(
             email=config.QUOTEX_EMAIL,
             password=config.QUOTEX_PASSWORD,
