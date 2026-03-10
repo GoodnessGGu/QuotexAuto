@@ -151,15 +151,26 @@ async def init_quotex():
     if not quotex_client:
         session_file = DATA_DIR / "session.json"
         
+        # Determine User-Agent
+        user_agent = config.QUOTEX_USER_AGENT or "Mozilla/5.0 (X11; Ubuntu; Linux x86_64; rv:109.0) Gecko/20100101 Firefox/119.0"
+
         # Handle environment-based session for Railway
         if config.QUOTEX_SESSION_JSON:
             try:
                 session_data = json.loads(config.QUOTEX_SESSION_JSON)
+                
+                # If a specific User-Agent is provided in ENV, override the one from the JSON
+                if config.QUOTEX_USER_AGENT:
+                    session_data["user_agent"] = config.QUOTEX_USER_AGENT
+                
                 with open(session_file, "w") as f:
                     json.dump(session_data, f, indent=4)
+                
                 # Success log should be visible in Railway console
                 print(f"{CLR['CYAN']}🔹 Quotex session restored from environment variable.{CLR['END']}")
                 logger.info("Quotex session restored from environment variable.")
+                if config.QUOTEX_USER_AGENT:
+                    logger.info(f"Using custom User-Agent override: {config.QUOTEX_USER_AGENT}")
             except Exception as e:
                 logger.error(f"Failed to load QUOTEX_SESSION_JSON: {e}")
                 print(f"{CLR['RED']}❌ Error loading QUOTEX_SESSION_JSON: {e}{CLR['END']}")
@@ -168,7 +179,8 @@ async def init_quotex():
             email=config.QUOTEX_EMAIL,
             password=config.QUOTEX_PASSWORD,
             lang="en",
-            root_path=str(DATA_DIR)
+            root_path=str(DATA_DIR),
+            user_agent=user_agent
         )
         connected, msg = await quotex_client.connect()
         if connected:
