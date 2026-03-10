@@ -96,7 +96,8 @@ class WebsocketClient(object):
                     elif message.get("deals"):
                         for get_m in message["deals"]:
                             self.api.profit_in_operation = get_m["profit"]
-                            get_m["win"] = True if message["profit"] > 0 else False
+                            # Report the actual profit/payout instead of a Boolean
+                            get_m["win"] = get_m["profit"]
                             get_m["game_state"] = 1
                             self.api.listinfodata.set(
                                 get_m["win"],

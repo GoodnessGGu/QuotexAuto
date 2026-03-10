@@ -227,7 +227,7 @@ async def wait_until(target_time_str, offset_seconds=0):
         logger.error(f"Error in timezone calculation: {e}")
         return False
 
-async def check_result(asset, direction, duration, buy_info):
+async def check_result(asset, direction, duration, buy_info, stake):
     """Wait for the official server-side trade result using check_win."""
     trade_id = buy_info.get('id')
     if not trade_id:
@@ -236,16 +236,19 @@ async def check_result(asset, direction, duration, buy_info):
     
     logger.info(f"Waiting for result on trade {trade_id} (up to {duration + 10}s)...")
     try:
-        win_value = await asyncio.wait_for(
+        # quotex_client.check_win now returns the actual profit/payout amount
+        payout = await asyncio.wait_for(
             quotex_client.check_win(trade_id),
             timeout=duration + 30
         )
-        # win_value: > 0 = Win, == 0 or None = Loss/Doji
-        if win_value is None:
+        
+        if payout is None:
             return 'Unknown'
-        if float(win_value) > 0:
+            
+        payout = float(payout)
+        if payout > stake:
             return 'Win'
-        elif float(win_value) == 0:
+        elif payout == stake:
             return 'Doji'
         else:
             return 'Loss'
@@ -394,13 +397,14 @@ async def execute_martingale_trade(signal, silent=False):
         expiry = datetime.now() + timedelta(seconds=duration)
         active_trades[trade_id] = {"asset": asset, "direction": direction, "amount": amount, "expiry": expiry}
         
-        result = await check_result(asset, direction, duration, buy_info)
+        result = await check_result(asset, direction, duration, buy_info, amount)
         active_trades.pop(trade_id, None)
         
         gale_history.append({"step": step_label, "amount": amount, "result": result})
         print(f"{CLR['GREEN'] if result == 'Win' else CLR['RED'] if result == 'Loss' else CLR['YELLOW']}  ↳ {step_label}: {result}{CLR['END']}")
         
         if result in ("Win", "Doji"):
+            # Stop Martingale on Win or Doji (Draw)
             break
         
         current_martingale_step += 1
