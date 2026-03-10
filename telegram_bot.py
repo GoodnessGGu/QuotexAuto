@@ -390,131 +390,131 @@ async def execute_martingale_trade(signal, silent=False):
         pending_signals.pop(sig_key, None)
         return
         
-        # --- Precision Wait ---
-        if not await wait_until(time_str, offset_seconds=0):
+    # --- Precision Wait ---
+    if not await wait_until(time_str, offset_seconds=0):
+        pending_signals.pop(sig_key, None)
+        return
+
+    # --- Sentiment Edge (Pullback Entry) ---
+    if state.get("sentiment_edge", False):
+        print(f"{CLR['CYAN']}🎯 Sentiment Edge Active: Waiting for pullback/edge...{CLR['END']}")
+        if notify_msg:
+            try: await notify_msg.edit(f"🎯 **Sentiment Edge Active**\nWatching `{asset}` for better entry...", buttons=None)
+            except: pass
+        
+        edge_found = False
+        start_wait = time.time()
+        while time.time() - start_wait < 180: # Max 3 minutes
+            # Get sentiment
+            # pyquotex updates realtime_sentiment in WebSocket client
+            sentiment = quotex_client.api.realtime_sentiment.get(asset)
+            if sentiment:
+                buy_pct = sentiment['sentiment']['buy']
+                sell_pct = sentiment['sentiment']['sell']
+                
+                # Entry condition: Wait for price/sentiment to move slightly AGAINST the signal
+                # If CALL, we want a dip (sell volume high or price low)
+                if direction == "call":
+                    # If sell sentiment is high (>55%), it's a dip/pullback
+                    if sell_pct >= 55:
+                        edge_found = True
+                        print(f"{CLR['GREEN']}✅ Edge Found: Sell Sentiment {sell_pct}% (Dip recognized){CLR['END']}")
+                        break
+                else: # PUT
+                    # If buy sentiment is high (>55%), it's a spike/pullback
+                    if buy_pct >= 55:
+                        edge_found = True
+                        print(f"{CLR['GREEN']}✅ Edge Found: Buy Sentiment {buy_pct}% (Spike recognized){CLR['END']}")
+                        break
+            
+            await asyncio.sleep(1)
+        
+        if not edge_found:
+            print(f"{CLR['YELLOW']}Sentiment Edge timeout: No pullback found. Skipping trade.{CLR['END']}")
+            if notify_msg:
+                try: await notify_msg.edit(f"⚠️ **Sentiment Edge Skip**\nNo pullback found for `{asset}` in 3 mins.", buttons=None)
+                except: pass
             pending_signals.pop(sig_key, None)
             return
 
-        # --- Sentiment Edge (Pullback Entry) ---
-        if state.get("sentiment_edge", False):
-            print(f"{CLR['CYAN']}🎯 Sentiment Edge Active: Waiting for pullback/edge...{CLR['END']}")
-            if notify_msg:
-                try: await notify_msg.edit(f"🎯 **Sentiment Edge Active**\nWatching `{asset}` for better entry...", buttons=None)
-                except: pass
-            
-            edge_found = False
-            start_wait = time.time()
-            while time.time() - start_wait < 180: # Max 3 minutes
-                # Get sentiment
-                # pyquotex updates realtime_sentiment in WebSocket client
-                sentiment = quotex_client.api.realtime_sentiment.get(asset)
-                if sentiment:
-                    buy_pct = sentiment['sentiment']['buy']
-                    sell_pct = sentiment['sentiment']['sell']
-                    
-                    # Entry condition: Wait for price/sentiment to move slightly AGAINST the signal
-                    # If CALL, we want a dip (sell volume high or price low)
-                    if direction == "call":
-                        # If sell sentiment is high (>55%), it's a dip/pullback
-                        if sell_pct >= 55:
-                            edge_found = True
-                            print(f"{CLR['GREEN']}✅ Edge Found: Sell Sentiment {sell_pct}% (Dip recognized){CLR['END']}")
-                            break
-                    else: # PUT
-                        # If buy sentiment is high (>55%), it's a spike/pullback
-                        if buy_pct >= 55:
-                            edge_found = True
-                            print(f"{CLR['GREEN']}✅ Edge Found: Buy Sentiment {buy_pct}% (Spike recognized){CLR['END']}")
-                            break
-                
-                await asyncio.sleep(1)
-            
-            if not edge_found:
-                print(f"{CLR['YELLOW']}Sentiment Edge timeout: No pullback found. Skipping trade.{CLR['END']}")
-                if notify_msg:
-                    try: await notify_msg.edit(f"⚠️ **Sentiment Edge Skip**\nNo pullback found for `{asset}` in 3 mins.", buttons=None)
-                    except: pass
-                pending_signals.pop(sig_key, None)
-                return
-
-        # Update notification: Executing
-        if notify_msg:
-            try:
-                await notify_msg.edit(
-                    f"⚡ **EXECUTING TRADE**\n"
-                    f"━━━━━━━━━━━━━━━━━━\n"
-                    f"📊 **ASSET**  : `{asset}`\n"
-                    f"📈 **ACTION** : **{dir_icon}**\n"
-                    f"⏳ **STATUS** : `In Progress...`",
-                    buttons=None
-                )
-            except: pass
-        pending_signals.pop(sig_key, None)
-        
-        amount = state["trade_amount"]
-        current_martingale_step = 0
-        max_steps = state.get("max_gale", settings.MARTINGALE_STEPS)
-        gale_history = []
-        
-        # --- Resolve final asset (magic_trader: check real pair, fallback to OTC) ---
-        source_format = signal.get('source_format', '')
-        if source_format == 'magic_trader':
-            resolved_asset, asset_open = await quotex_client.get_available_asset(asset, force_open=True)
-            if resolved_asset != asset:
-                print(f"{CLR['YELLOW']}⚠️ {asset} is closed. Switching to {resolved_asset}{CLR['END']}")
-                if admin_id:
-                    try:
-                        await bot_client.send_message(
-                            admin_id,
-                            f"⚠️ **Asset Switch**\n`{asset}` is closed — trading `{resolved_asset}` instead."
-                        )
-                    except: pass
-                asset = resolved_asset
-        
-        while current_martingale_step <= max_steps:
-            step_label = "Entry" if current_martingale_step == 0 else f"Gale {current_martingale_step}"
-            print(f"{CLR['BOLD']}EXEC: {step_label} | {asset} | {direction.upper()} | ${amount:.2f}{CLR['END']}")
-            
-            # Update notification for Gale steps
-            if current_martingale_step > 0 and notify_msg:
+    # Update notification: Executing
+    if notify_msg:
+        try:
+            await notify_msg.edit(
+                f"⚡ **EXECUTING TRADE**\n"
+                f"━━━━━━━━━━━━━━━━━━\n"
+                f"📊 **ASSET**  : `{asset}`\n"
+                f"📈 **ACTION** : **{dir_icon}**\n"
+                f"⏳ **STATUS** : `In Progress...`",
+                buttons=None
+            )
+        except: pass
+    pending_signals.pop(sig_key, None)
+    
+    amount = state["trade_amount"]
+    current_martingale_step = 0
+    max_steps = state.get("max_gale", settings.MARTINGALE_STEPS)
+    gale_history = []
+    
+    # --- Resolve final asset (magic_trader: check real pair, fallback to OTC) ---
+    source_format = signal.get('source_format', '')
+    if source_format == 'magic_trader':
+        resolved_asset, asset_open = await quotex_client.get_available_asset(asset, force_open=True)
+        if resolved_asset != asset:
+            print(f"{CLR['YELLOW']}⚠️ {asset} is closed. Switching to {resolved_asset}{CLR['END']}")
+            if admin_id:
                 try:
-                    await notify_msg.edit(
-                        f"🔄 **MARTINGALE PROGRESS**\n"
-                        f"━━━━━━━━━━━━━━━━━━\n"
-                        f"📊 **STEP**   : `Gale {current_martingale_step}`\n"
-                        f"💰 **AMOUNT** : `${amount:.2f}`\n"
-                        f"⏳ **STATUS** : `Waiting for Open...`"
+                    await bot_client.send_message(
+                        admin_id,
+                        f"⚠️ **Asset Switch**\n`{asset}` is closed — trading `{resolved_asset}` instead."
                     )
                 except: pass
+            asset = resolved_asset
+    
+    while current_martingale_step <= max_steps:
+        step_label = "Entry" if current_martingale_step == 0 else f"Gale {current_martingale_step}"
+        print(f"{CLR['BOLD']}EXEC: {step_label} | {asset} | {direction.upper()} | ${amount:.2f}{CLR['END']}")
+        
+        # Update notification for Gale steps
+        if current_martingale_step > 0 and notify_msg:
+            try:
+                await notify_msg.edit(
+                    f"🔄 **MARTINGALE PROGRESS**\n"
+                    f"━━━━━━━━━━━━━━━━━━\n"
+                    f"📊 **STEP**   : `Gale {current_martingale_step}`\n"
+                    f"💰 **AMOUNT** : `${amount:.2f}`\n"
+                    f"⏳ **STATUS** : `Waiting for Open...`"
+                )
+            except: pass
 
-            status, buy_info = await resilient_buy(amount, asset, direction, duration)
+        status, buy_info = await resilient_buy(amount, asset, direction, duration)
+        
+        if not status:
+            logger.error(f"Error placing trade: {buy_info}")
+            if admin_id:
+                try:
+                    await bot_client.send_message(admin_id, f"❌ **Trade Error** for `{asset}`\n`{buy_info}`")
+                except: pass
+            break
             
-            if not status:
-                logger.error(f"Error placing trade: {buy_info}")
-                if admin_id:
-                    try:
-                        await bot_client.send_message(admin_id, f"❌ **Trade Error** for `{asset}`\n`{buy_info}`")
-                    except: pass
-                break
-                
-            trade_id = buy_info.get('id')
-            expiry = datetime.now() + timedelta(seconds=duration)
-            active_trades[trade_id] = {"asset": asset, "direction": direction, "amount": amount, "expiry": expiry}
-            
-            result = await resilient_check_result(asset, direction, duration, buy_info, amount)
-            active_trades.pop(trade_id, None)
-            
-            gale_history.append({"step": step_label, "amount": amount, "result": result})
-            print(f"{CLR['GREEN'] if result == 'Win' else CLR['RED'] if result == 'Loss' else CLR['YELLOW']}  ↳ {step_label}: {result}{CLR['END']}")
-            
-            if result in ("Win", "Doji"):
-                # Stop Martingale on Win or Doji (Draw)
-                break
-            
-            current_martingale_step += 1
-            amount *= settings.MARTINGALE_MULTIPLIER
-            if current_martingale_step > max_steps:
-                print(f"{CLR['RED']}Max Martingale steps reached.{CLR['END']}")
+        trade_id = buy_info.get('id')
+        expiry = datetime.now() + timedelta(seconds=duration)
+        active_trades[trade_id] = {"asset": asset, "direction": direction, "amount": amount, "expiry": expiry}
+        
+        result = await resilient_check_result(asset, direction, duration, buy_info, amount)
+        active_trades.pop(trade_id, None)
+        
+        gale_history.append({"step": step_label, "amount": amount, "result": result})
+        print(f"{CLR['GREEN'] if result == 'Win' else CLR['RED'] if result == 'Loss' else CLR['YELLOW']}  ↳ {step_label}: {result}{CLR['END']}")
+        
+        if result in ("Win", "Doji"):
+            # Stop Martingale on Win or Doji (Draw)
+            break
+        
+        current_martingale_step += 1
+        amount *= settings.MARTINGALE_MULTIPLIER
+        if current_martingale_step > max_steps:
+            print(f"{CLR['RED']}Max Martingale steps reached.{CLR['END']}")
     
     # --- Send Result Summary to Admin ---
     if admin_id and gale_history:
