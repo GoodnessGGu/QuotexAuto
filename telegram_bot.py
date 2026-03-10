@@ -36,6 +36,7 @@ def load_state():
         "trade_amount": settings.INITIAL_AMOUNT,
         "max_gale": settings.MARTINGALE_STEPS,
         "is_running": True,
+        "sentiment_edge": False,
         "trade_history": []
     }
     if STATE_FILE.exists():
@@ -75,11 +76,11 @@ CLR = {
     "BOLD": "\033[1m",
 }
 
-def print_signal_summary(channel_name, asset, time_str, direction):
-    icon = "🟢 UP" if direction.lower() == "call" else "🔴 DOWN"
-    print(f"\n{CLR['CYAN']}{'='*40}{CLR['END']}")
-    print(f"{CLR['BOLD']}📡 NEW SIGNAL DETECTED{CLR['END']}")
-    print(f"{CLR['BLUE']}Source:    {CLR['END']}{channel_name}")
+def print_signal_summary(channel, asset, time_str, direction):
+    icon = CLR['GREEN'] + "CALL" if direction == "call" else CLR['RED'] + "PUT"
+    print(f"\n{CLR['HEADER']}--- SIGNAL DETECTED ---{CLR['END']}")
+    print(f"{CLR['BOLD']}NEW SIGNAL DETECTED{CLR['END']}")
+    print(f"{CLR['BLUE']}Source:    {CLR['END']}{channel}")
     print(f"{CLR['BLUE']}Asset:     {CLR['END']}{asset}")
     print(f"{CLR['BLUE']}Time:      {CLR['END']}{time_str} (UTC-3)")
     print(f"{CLR['BLUE']}Direction: {CLR['END']}{icon}")
@@ -167,13 +168,13 @@ async def init_quotex():
                     json.dump(session_data, f, indent=4)
                 
                 # Success log should be visible in Railway console
-                print(f"{CLR['CYAN']}🔹 Quotex session restored from environment variable.{CLR['END']}")
+                print(f"{CLR['CYAN']}Quotex session restored from environment variable.{CLR['END']}")
                 logger.info("Quotex session restored from environment variable.")
                 if config.QUOTEX_USER_AGENT:
                     logger.info(f"Using custom User-Agent override: {config.QUOTEX_USER_AGENT}")
             except Exception as e:
                 logger.error(f"Failed to load QUOTEX_SESSION_JSON: {e}")
-                print(f"{CLR['RED']}❌ Error loading QUOTEX_SESSION_JSON: {e}{CLR['END']}")
+                print(f"{CLR['RED']}Error loading QUOTEX_SESSION_JSON: {e}{CLR['END']}")
 
         quotex_client = Quotex(
             email=config.QUOTEX_EMAIL,
@@ -184,10 +185,10 @@ async def init_quotex():
         )
         connected, msg = await quotex_client.connect()
         if connected:
-            print(f"{CLR['GREEN']}{CLR['BOLD']}✅ Quotex Connected Successfully!{CLR['END']}")
+            print(f"{CLR['GREEN']}{CLR['BOLD']}Quotex Connected Successfully!{CLR['END']}")
             await quotex_client.change_account(state["account_mode"])
         else:
-            print(f"{CLR['RED']}{CLR['BOLD']}❌ Quotex Connection Failed: {msg}{CLR['END']}")
+            print(f"{CLR['RED']}{CLR['BOLD']}Quotex Connection Failed: {msg}{CLR['END']}")
             logger.error(f"Quotex connection failed: {msg}")
 
 # --- LOGIC UTILS ---
@@ -259,6 +260,68 @@ async def check_result(asset, direction, duration, buy_info, stake):
         logger.error(f"Error checking result: {e}")
         return 'Unknown'
 
+async def resilient_buy(amount, asset, direction, duration):
+    """Attempt to buy, but check history if connection fails. Returns (status, buy_info)."""
+    try:
+        status, buy_info = await quotex_client.buy(amount, asset, direction, duration)
+        if status:
+            return status, buy_info
+        logger.warning(f"Buy failed via WebSocket for {asset}: {buy_info}. Checking history...")
+    except Exception as e:
+        logger.error(f"Exception during buy for {asset}: {e}. checking history...")
+    
+    # Connection error or timeout - check history
+    await asyncio.sleep(2) # Give it a moment to appear in history
+    try:
+        history = await quotex_client.get_history()
+        # Look for a trade matching this asset, amount, and direction opened very recently
+        now_ts = int(time.time())
+        for trade in history:
+            # History format check from inspection:
+            # symbol, amount (string), command (0=call, 1=put?), open_time_timestamp
+            t_asset = trade.get('symbol')
+            t_amount = float(trade.get('amount', 0))
+            t_command = trade.get('command') # 0=call, 1=put
+            t_dir = "call" if t_command == 0 else "put"
+            t_time = trade.get('open_time_timestamp', 0)
+            
+            # Match within 30 seconds and close enough amount
+            if (t_asset == asset and 
+                abs(t_amount - amount) < 0.01 and 
+                t_dir == direction and 
+                abs(now_ts - t_time) < 45):
+                
+                logger.info(f"Found 'lost' trade in history: {trade.get('ticket')}")
+                return True, {'id': trade.get('ticket'), 'amount': t_amount}
+    except Exception as e:
+        logger.error(f"Failed to fetch history for resilience: {e}")
+
+    return False, "Connection lost/Trade not found in history"
+
+async def resilient_check_result(asset, direction, duration, buy_info, stake):
+    """Check result, but fallback to history if WebSocket check fails."""
+    result = await check_result(asset, direction, duration, buy_info, stake)
+    if result != 'Unknown':
+        return result
+        
+    logger.warning(f"Result 'Unknown' via WebSocket for {asset}. Checking history fallback...")
+    trade_id = buy_info.get('id')
+    if not trade_id:
+        return 'Unknown'
+
+    try:
+        history = await quotex_client.get_history()
+        for trade in history:
+            if trade.get('ticket') == trade_id:
+                payout = float(trade.get('profit', 0))
+                if payout > stake: return 'Win'
+                if payout == stake: return 'Doji'
+                return 'Loss'
+    except Exception as e:
+        logger.error(f"Failed to fetch history result: {e}")
+        
+    return 'Unknown'
+
 async def execute_martingale_trade(signal, silent=False):
     asset = signal['asset']
     direction = signal['direction']
@@ -287,14 +350,14 @@ async def execute_martingale_trade(signal, silent=False):
             wait_display = "soon"
 
         text = (
-            f"📡 **Signal Detected!**\n"
-            f"{'─' * 28}\n"
-            f"📊 **Asset**: `{asset}`\n"
-            f"⏰ **Entry**: `{time_str}`  (in ~{wait_display})\n"
-            f"📈 **Direction**: {dir_icon}\n"
-            f"⏱ **Duration**: `{duration}s`\n"
-            f"{'─' * 28}\n"
-            f"📡 **From**: `{channel_name}`"
+            f"📡 **SIGNAL INCOMING**\n"
+            f"━━━━━━━━━━━━━━━━━━\n"
+            f"📊 **ASSET**    : `{asset}`\n"
+            f"⏰ **TIME**     : `{time_str}`\n"
+            f"📈 **ACTION**   : **{dir_icon}**\n"
+            f"⏱️ **DURATION** : `{duration}s`\n"
+            f"━━━━━━━━━━━━━━━━━━\n"
+            f"📡 **SOURCE**   : `{channel_name}`"
         )
         cancel_btn = [[Button.inline("❌ Cancel Trade", data=f"cancel_{sig_key}".encode())]]
         try:
@@ -313,11 +376,11 @@ async def execute_martingale_trade(signal, silent=False):
     
     # Check cancellation
     if sig_key and pending_signals.get(sig_key, {}).get('cancelled'):
-        print(f"{CLR['YELLOW']}⚠️ Trade for {asset} was cancelled by admin.{CLR['END']}")
+        print(f"{CLR['YELLOW']}Trade for {asset} was cancelled by admin.{CLR['END']}")
         pending_signals.pop(sig_key, None)
         return
 
-    print(f"{CLR['CYAN']}⚙️ Warm-up: Preparing connection for {asset}...{CLR['END']}")
+    print(f"{CLR['CYAN']}Warm-up: Preparing connection for {asset}...{CLR['END']}")
     await init_quotex()
     if not await quotex_client.check_connect():
         await quotex_client.connect()
@@ -327,90 +390,131 @@ async def execute_martingale_trade(signal, silent=False):
         pending_signals.pop(sig_key, None)
         return
         
-    # --- Precision Wait ---
-    if not await wait_until(time_str, offset_seconds=0):
-        pending_signals.pop(sig_key, None)
-        return
-    
-    # Update notification: Executing
-    if notify_msg:
-        try:
-            await notify_msg.edit(
-                f"⚡ **Executing Trade...**\n"
-                f"{'─' * 28}\n"
-                f"📊 **Asset**: `{asset}`\n"
-                f"📈 **Direction**: {dir_icon}\n"
-                f"📡 **From**: `{channel_name}`",
-                buttons=None
-            )
-        except: pass
-    pending_signals.pop(sig_key, None)
-    
-    amount = state["trade_amount"]
-    current_martingale_step = 0
-    max_steps = state.get("max_gale", settings.MARTINGALE_STEPS)
-    gale_history = []
-    
-    # --- Resolve final asset (magic_trader: check real pair, fallback to OTC) ---
-    source_format = signal.get('source_format', '')
-    if source_format == 'magic_trader':
-        resolved_asset, asset_open = await quotex_client.get_available_asset(asset, force_open=True)
-        if resolved_asset != asset:
-            print(f"{CLR['YELLOW']}⚠️ {asset} is closed. Switching to {resolved_asset}{CLR['END']}")
-            if admin_id:
-                try:
-                    await bot_client.send_message(
-                        admin_id,
-                        f"⚠️ **Asset Switch**\n`{asset}` is closed — trading `{resolved_asset}` instead."
-                    )
+        # --- Precision Wait ---
+        if not await wait_until(time_str, offset_seconds=0):
+            pending_signals.pop(sig_key, None)
+            return
+
+        # --- Sentiment Edge (Pullback Entry) ---
+        if state.get("sentiment_edge", False):
+            print(f"{CLR['CYAN']}🎯 Sentiment Edge Active: Waiting for pullback/edge...{CLR['END']}")
+            if notify_msg:
+                try: await notify_msg.edit(f"🎯 **Sentiment Edge Active**\nWatching `{asset}` for better entry...", buttons=None)
                 except: pass
-            asset = resolved_asset
-    
-    while current_martingale_step <= max_steps:
-        step_label = "Entry" if current_martingale_step == 0 else f"Gale {current_martingale_step}"
-        print(f"{CLR['BOLD']}🚀 {step_label} | {asset} | {direction.upper()} | ${amount:.2f}{CLR['END']}")
-        
-        # Update notification for Gale steps
-        if current_martingale_step > 0 and notify_msg:
+            
+            edge_found = False
+            start_wait = time.time()
+            while time.time() - start_wait < 180: # Max 3 minutes
+                # Get sentiment
+                # pyquotex updates realtime_sentiment in WebSocket client
+                sentiment = quotex_client.api.realtime_sentiment.get(asset)
+                if sentiment:
+                    buy_pct = sentiment['sentiment']['buy']
+                    sell_pct = sentiment['sentiment']['sell']
+                    
+                    # Entry condition: Wait for price/sentiment to move slightly AGAINST the signal
+                    # If CALL, we want a dip (sell volume high or price low)
+                    if direction == "call":
+                        # If sell sentiment is high (>55%), it's a dip/pullback
+                        if sell_pct >= 55:
+                            edge_found = True
+                            print(f"{CLR['GREEN']}✅ Edge Found: Sell Sentiment {sell_pct}% (Dip recognized){CLR['END']}")
+                            break
+                    else: # PUT
+                        # If buy sentiment is high (>55%), it's a spike/pullback
+                        if buy_pct >= 55:
+                            edge_found = True
+                            print(f"{CLR['GREEN']}✅ Edge Found: Buy Sentiment {buy_pct}% (Spike recognized){CLR['END']}")
+                            break
+                
+                await asyncio.sleep(1)
+            
+            if not edge_found:
+                print(f"{CLR['YELLOW']}Sentiment Edge timeout: No pullback found. Skipping trade.{CLR['END']}")
+                if notify_msg:
+                    try: await notify_msg.edit(f"⚠️ **Sentiment Edge Skip**\nNo pullback found for `{asset}` in 3 mins.", buttons=None)
+                    except: pass
+                pending_signals.pop(sig_key, None)
+                return
+
+        # Update notification: Executing
+        if notify_msg:
             try:
                 await notify_msg.edit(
-                    f"🔄 **Martingale Step: {current_martingale_step}**\n"
-                    f"{'─' * 28}\n"
-                    f"📊 **Asset**: `{asset}`\n"
-                    f"📈 **Direction**: {dir_icon}\n"
-                    f"💰 **Amount**: `${amount:.2f}`\n"
-                    f"📡 **From**: `{channel_name}`"
+                    f"⚡ **EXECUTING TRADE**\n"
+                    f"━━━━━━━━━━━━━━━━━━\n"
+                    f"📊 **ASSET**  : `{asset}`\n"
+                    f"📈 **ACTION** : **{dir_icon}**\n"
+                    f"⏳ **STATUS** : `In Progress...`",
+                    buttons=None
                 )
             except: pass
-
-        status, buy_info = await quotex_client.buy(amount, asset, direction, duration)
+        pending_signals.pop(sig_key, None)
         
-        if not status:
-            logger.error(f"Error placing trade: {buy_info}")
-            if admin_id:
-                try:
-                    await bot_client.send_message(admin_id, f"❌ **Trade Error** for `{asset}`\n`{buy_info}`")
-                except: pass
-            break
+        amount = state["trade_amount"]
+        current_martingale_step = 0
+        max_steps = state.get("max_gale", settings.MARTINGALE_STEPS)
+        gale_history = []
+        
+        # --- Resolve final asset (magic_trader: check real pair, fallback to OTC) ---
+        source_format = signal.get('source_format', '')
+        if source_format == 'magic_trader':
+            resolved_asset, asset_open = await quotex_client.get_available_asset(asset, force_open=True)
+            if resolved_asset != asset:
+                print(f"{CLR['YELLOW']}⚠️ {asset} is closed. Switching to {resolved_asset}{CLR['END']}")
+                if admin_id:
+                    try:
+                        await bot_client.send_message(
+                            admin_id,
+                            f"⚠️ **Asset Switch**\n`{asset}` is closed — trading `{resolved_asset}` instead."
+                        )
+                    except: pass
+                asset = resolved_asset
+        
+        while current_martingale_step <= max_steps:
+            step_label = "Entry" if current_martingale_step == 0 else f"Gale {current_martingale_step}"
+            print(f"{CLR['BOLD']}EXEC: {step_label} | {asset} | {direction.upper()} | ${amount:.2f}{CLR['END']}")
             
-        trade_id = buy_info.get('id')
-        expiry = datetime.now() + timedelta(seconds=duration)
-        active_trades[trade_id] = {"asset": asset, "direction": direction, "amount": amount, "expiry": expiry}
-        
-        result = await check_result(asset, direction, duration, buy_info, amount)
-        active_trades.pop(trade_id, None)
-        
-        gale_history.append({"step": step_label, "amount": amount, "result": result})
-        print(f"{CLR['GREEN'] if result == 'Win' else CLR['RED'] if result == 'Loss' else CLR['YELLOW']}  ↳ {step_label}: {result}{CLR['END']}")
-        
-        if result in ("Win", "Doji"):
-            # Stop Martingale on Win or Doji (Draw)
-            break
-        
-        current_martingale_step += 1
-        amount *= settings.MARTINGALE_MULTIPLIER
-        if current_martingale_step > max_steps:
-            print(f"{CLR['RED']}Max Martingale steps reached.{CLR['END']}")
+            # Update notification for Gale steps
+            if current_martingale_step > 0 and notify_msg:
+                try:
+                    await notify_msg.edit(
+                        f"🔄 **MARTINGALE PROGRESS**\n"
+                        f"━━━━━━━━━━━━━━━━━━\n"
+                        f"📊 **STEP**   : `Gale {current_martingale_step}`\n"
+                        f"💰 **AMOUNT** : `${amount:.2f}`\n"
+                        f"⏳ **STATUS** : `Waiting for Open...`"
+                    )
+                except: pass
+
+            status, buy_info = await resilient_buy(amount, asset, direction, duration)
+            
+            if not status:
+                logger.error(f"Error placing trade: {buy_info}")
+                if admin_id:
+                    try:
+                        await bot_client.send_message(admin_id, f"❌ **Trade Error** for `{asset}`\n`{buy_info}`")
+                    except: pass
+                break
+                
+            trade_id = buy_info.get('id')
+            expiry = datetime.now() + timedelta(seconds=duration)
+            active_trades[trade_id] = {"asset": asset, "direction": direction, "amount": amount, "expiry": expiry}
+            
+            result = await resilient_check_result(asset, direction, duration, buy_info, amount)
+            active_trades.pop(trade_id, None)
+            
+            gale_history.append({"step": step_label, "amount": amount, "result": result})
+            print(f"{CLR['GREEN'] if result == 'Win' else CLR['RED'] if result == 'Loss' else CLR['YELLOW']}  ↳ {step_label}: {result}{CLR['END']}")
+            
+            if result in ("Win", "Doji"):
+                # Stop Martingale on Win or Doji (Draw)
+                break
+            
+            current_martingale_step += 1
+            amount *= settings.MARTINGALE_MULTIPLIER
+            if current_martingale_step > max_steps:
+                print(f"{CLR['RED']}Max Martingale steps reached.{CLR['END']}")
     
     # --- Send Result Summary to Admin ---
     if admin_id and gale_history:
@@ -425,19 +529,21 @@ async def execute_martingale_trade(signal, silent=False):
             result_header = "❌ **LOSS**"
             result_icon = "🔴"
         
+        # Prepare history block
         gale_lines = ""
         for g in gale_history:
             g_icon = "✅" if g['result'] == "Win" else "❌" if g['result'] == "Loss" else "➖"
-            gale_lines += f"  {g_icon} {g['step']}: `${g['amount']:.2f}` → **{g['result']}**\n"
+            gale_lines += f"  {g_icon} {g['step']}: `${g['amount']:.2f}`\n"
         
         summary = (
-            f"{result_icon} **Trade Result: {result_header}**\n"
-            f"{'─' * 28}\n"
-            f"📊 **Asset**: `{asset}`\n"
-            f"📈 **Direction**: {dir_icon}\n"
-            f"📡 **From**: `{channel_name}`\n"
-            f"{'─' * 28}\n"
-            f"📋 **History:**\n{gale_lines}"
+            f"🏆 **TRADE COMPLETED**\n"
+            f"━━━━━━━━━━━━━━━━━━\n"
+            f"📊 **ASSET**  : `{asset}`\n"
+            f"📈 **ACTION** : **{dir_icon}**\n"
+            f"✨ **RESULT** : **{result_header}**\n"
+            f"━━━━━━━━━━━━━━━━━━\n"
+            f"📋 **HISTORY** :\n{gale_lines}"
+            f"━━━━━━━━━━━━━━━━━━"
         )
         try:
             await bot_client.send_message(admin_id, summary)
@@ -582,7 +688,8 @@ async def send_main_menu(chat_id):
     buttons = [
         [Button.text("💰 Balance"), Button.text("📊 Status")],
         [Button.text("📡 Channels"), Button.text("🔄 Switch Account")],
-        [Button.text("📜 History"), Button.text("🛑 Stop Bot" if state["is_running"] else "▶️ Start Bot")]
+        [Button.text("📜 History"), Button.text("🎯 Edge: ON" if state.get("sentiment_edge") else "🎯 Edge: OFF")],
+        [Button.text("🛑 Stop Bot" if state["is_running"] else "▶️ Start Bot")]
     ]
     
     mode = state["account_mode"]
@@ -604,6 +711,10 @@ async def reply_handler(event):
             await handle_channels(event)
         elif text == "🔄 Switch Account":
             await handle_switch_account(event)
+        elif "Edge:" in text:
+            state["sentiment_edge"] = not state.get("sentiment_edge", False)
+            save_state(state)
+            await send_main_menu(event.chat_id)
         elif "Bot" in text: # Start/Stop
             state["is_running"] = not state["is_running"]
             save_state(state)
@@ -683,7 +794,16 @@ async def handle_balance(event):
             
     mode = state["account_mode"]
     curr_balance = demo if mode == "PRACTICE" else live
-    msg = f"**Current Balance ({mode})**\n\n💰 Balance: `${curr_balance}`\n📈 Demo: `${demo}`\n💵 Live: `${live}`"
+    msg = (
+        f"💰 **ACCOUNT BALANCE**\n"
+        f"━━━━━━━━━━━━━━━━━━\n"
+        f"🎯 **MODE**    : `{mode}`\n"
+        f"💵 **CURRENT** : `${curr_balance:.2f}`\n"
+        f"━━━━━━━━━━━━━━━━━━\n"
+        f"📈 **DEMO**    : `${demo:.2f}`\n"
+        f"💎 **LIVE**    : `${live:.2f}`\n"
+        f"━━━━━━━━━━━━━━━━━━"
+    )
     
     buttons = [
         [Button.inline("🔄 Refresh", b"balance")],
@@ -703,18 +823,26 @@ async def handle_status(event):
     minutes, seconds = divmod(rem, 60)
     uptime_str = f"{days}d {hours}h {minutes}m {seconds}s" if days > 0 else f"{hours}h {minutes}m {seconds}s"
 
-    msg = f"**Bot Status**\n\n⏱ **Uptime**: `{uptime_str}`\n"
+    msg = (
+        f"📊 **BOT SYSTEM STATUS**\n"
+        f"━━━━━━━━━━━━━━━━━━\n"
+        f"⏱️ **UPTIME**  : `{uptime_str}`\n"
+        f"🎯 **EDGE**    : `{'ON' if state.get('sentiment_edge') else 'OFF'}`\n"
+        f"━━━━━━━━━━━━━━━━━━\n"
+    )
     
     if not active_trades:
-        msg += "\nNo active trades at the moment."
+        msg += "💤 **TRADES**  : `Idle`"
     else:
-        msg += f"\n**Active Trades ({len(active_trades)})**\n"
+        msg += f"⚡ **TRADES**  : `{len(active_trades)} active`\n"
         for trade_id, trade in active_trades.items():
             time_left = trade['expiry'] - now
             seconds = int(time_left.total_seconds())
             if seconds < 0: seconds = 0
             timer = f"{seconds // 60:02d}:{seconds % 60:02d}"
-            msg += f"🔹 {trade['asset']} | {trade['direction'].upper()} | `${trade['amount']}` | ⏳ {timer}\n"
+            msg += f"  • {trade['asset']} | {trade['direction'].upper()} | ⏳ {timer}\n"
+    
+    msg += "\n━━━━━━━━━━━━━━━━━━"
     
     if hasattr(event, 'reply'):
         await event.reply(msg)
@@ -735,7 +863,11 @@ async def handle_channels(event):
         buttons.append([Button.inline(label, f"ch_toggle_{ch_id}".encode())])
     
     buttons.append([Button.inline("⬅️ Back", b"main_menu")])
-    msg_text = "Manage your signal channels (Toggle ON/OFF):"
+    msg_text = (
+        "📡 **CHANNEL MANAGEMENT**\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        "Toggle your signal sources ON/OFF:"
+    )
     
     if hasattr(event, 'reply'):
         await event.reply(msg_text, buttons=buttons)
@@ -767,7 +899,12 @@ async def handle_switch_account(event):
     if quotex_client:
         await quotex_client.change_account(new_mode)
     
-    msg = f"Switched to {new_mode} account."
+    msg = (
+        f"🔄 **ACCOUNT SWITCHED**\n"
+        f"━━━━━━━━━━━━━━━━━━\n"
+        f"🎯 **NEW MODE**: `{new_mode}`\n"
+        f"━━━━━━━━━━━━━━━━━━"
+    )
     if hasattr(event, 'answer'):
         await event.answer(msg, alert=True)
     else:
@@ -813,16 +950,20 @@ async def handle_history(event):
         chan_msg += f"🔹 `{chan}`: **{wr:.1f}%** ({s['wins']}/{s['total']})\n"
 
     msg = (
-        f"📜 **Trade Performance (Last {total} trades)**\n"
-        f"━━━━━━━━━━━━━━━━━━━━━━━\n"
-        f"🎯 **Total Winrate**: `{winrate:.1f}%`\n"
-        f"✅ Wins: `{wins}`  |  ❌ Losses: `{losses}`  |  ⚪ Dojis: `{dojis}`\n\n"
-        f"🚀 **Win Breakdown:**\n"
-        f"  • Straight Wins: `{straight_wins}`\n"
-        f"  • Gale Wins: `{gale_wins}`\n\n"
-        f"📡 **Accuracy per Channel:**\n"
+        f"📜 **PERFORMANCE HISTORY**\n"
+        f"━━━━━━━━━━━━━━━━━━\n"
+        f"🎯 **WINRATE** : `{winrate:.1f}%`\n"
+        f"✅ **WINS**    : `{wins}`\n"
+        f"❌ **LOSSES**  : `{losses}`\n"
+        f"⚪ **DOJIS**   : `{dojis}`\n"
+        f"━━━━━━━━━━━━━━━━━━\n"
+        f"🚀 **BREAKDOWN** :\n"
+        f"  • Straight : `{straight_wins}`\n"
+        f"  • Gale     : `{gale_wins}`\n"
+        f"━━━━━━━━━━━━━━━━━━\n"
+        f"📡 **CHANNELS** :\n"
         f"{chan_msg}"
-        f"━━━━━━━━━━━━━━━━━━━━━━━"
+        f"━━━━━━━━━━━━━━━━━━"
     )
     
     buttons = [
@@ -963,7 +1104,7 @@ async def main():
     
     me = await bot_client.get_me()
     print(f"\n{CLR['HEADER']}{'='*50}{CLR['END']}")
-    print(f"{CLR['BOLD']}🤖 BOT INTERFACE ONLINE{CLR['END']}")
+    print(f"{CLR['BOLD']}BOT INTERFACE ONLINE{CLR['END']}")
     print(f"{CLR['BLUE']}Username:  {CLR['END']}@{me.username}")
     print(f"{CLR['BLUE']}Mode:      {CLR['END']}{state['account_mode']}")
     print(f"{CLR['BLUE']}Timezone:  {CLR['END']}{config.SIGNAL_TIMEZONE}")
