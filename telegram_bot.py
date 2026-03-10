@@ -276,23 +276,35 @@ async def resilient_buy(amount, asset, direction, duration):
         history = await quotex_client.get_history()
         # Look for a trade matching this asset, amount, and direction opened very recently
         now_ts = int(time.time())
+        logger.debug(f"Checking history for {asset} {direction} ${amount} around {now_ts}")
         for trade in history:
-            # History format check from inspection:
-            # symbol, amount (string), command (0=call, 1=put?), open_time_timestamp
-            t_asset = trade.get('symbol')
+            t_asset = trade.get('symbol', '').replace("_otc", "").upper()
+            target_asset = asset.replace("-OTC", "").replace("_otc", "").replace("/", "").upper()
+            
             t_amount = float(trade.get('amount', 0))
             t_command = trade.get('command') # 0=call, 1=put
             t_dir = "call" if t_command == 0 else "put"
-            t_time = trade.get('open_time_timestamp', 0)
+            t_time = int(trade.get('open_time_timestamp', 0))
             
-            # Match within 30 seconds and close enough amount
-            if (t_asset == asset and 
-                abs(t_amount - amount) < 0.01 and 
+            # If t_time is in ms, convert to seconds
+            if t_time > 1e11:
+                t_time //= 1000
+
+            time_diff = abs(now_ts - t_time)
+            amount_diff = abs(t_amount - amount)
+
+            # Match criteria
+            if (t_asset == target_asset and 
+                amount_diff < 0.01 and 
                 t_dir == direction and 
-                abs(now_ts - t_time) < 45):
+                time_diff < 300): # 5 minute window
                 
-                logger.info(f"Found 'lost' trade in history: {trade.get('ticket')}")
+                logger.info(f"Matched 'lost' trade in history: {trade.get('ticket')} (Time diff: {time_diff}s)")
                 return True, {'id': trade.get('ticket'), 'amount': t_amount}
+            
+            # Log near misses for debugging
+            if t_asset == target_asset and time_diff < 600:
+                logger.debug(f"Near miss in history: {t_asset} {t_dir} ${t_amount} at {t_time} (diffs: time={time_diff}s, amt={amount_diff}, dir_match={t_dir==direction})")
     except Exception as e:
         logger.error(f"Failed to fetch history for resilience: {e}")
 
