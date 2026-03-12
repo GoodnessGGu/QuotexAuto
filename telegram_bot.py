@@ -262,6 +262,13 @@ async def check_result(asset, direction, duration, buy_info, stake):
 
 async def resilient_buy(amount, asset, direction, duration):
     """Attempt to buy, but check history if connection fails. Returns (status, buy_info)."""
+    
+    # Reset PyQuotex internal error state before attempting to buy. 
+    # Otherwise, one previous error (like not_money) fails all future trades instantly.
+    from pyquotex import global_value
+    global_value.check_websocket_if_error = False
+    global_value.websocket_error_reason = None
+    
     try:
         status, buy_info = await quotex_client.buy(amount, asset, direction, duration)
         if status:

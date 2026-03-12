@@ -6,11 +6,10 @@ __pycache__/
 env/
 venv/
 *.log
+# Session and State Files
+session.json
+*.session
 bot_state.json
-*.html
-*_files/
-balance_output.txt
-output.txt
 *.json.bak
 session_test_output.txt
 logs.*.json
