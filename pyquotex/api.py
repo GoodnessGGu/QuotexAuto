@@ -397,7 +397,9 @@ class QuotexAPI(object):
         return response
 
     async def get_profile(self):
-        user_settings = self.settings.get_settings()
+        import asyncio
+        loop = asyncio.get_event_loop()
+        user_settings = await loop.run_in_executor(None, self.settings.get_settings)
         self.profile.nick_name = user_settings.get("data")["nickname"]
         self.profile.profile_id = user_settings.get("data")["id"]
         self.profile.demo_balance = float(user_settings.get("data").get("demoBalance", 0))
@@ -426,7 +428,7 @@ class QuotexAPI(object):
         """
         while (global_value.ssl_Mutual_exclusion
                or global_value.ssl_Mutual_exclusion_write) and no_force_send:
-            pass
+            time.sleep(0.005)
         global_value.ssl_Mutual_exclusion_write = True
         
         # Check if websocket is connected before sending

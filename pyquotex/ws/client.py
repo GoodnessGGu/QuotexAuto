@@ -40,10 +40,11 @@ class WebsocketClient(object):
     def on_message(self, wss, message):
         """Method to process websocket messages."""
         global_value.ssl_Mutual_exclusion = True
-        current_time = time.localtime()
-        if current_time.tm_sec in [0, 5, 10, 15, 20, 30, 40, 50]:
-            self.wss.send('42["tick"]')
         try:
+            current_time = time.localtime()
+            if current_time.tm_sec in [0, 5, 10, 15, 20, 30, 40, 50]:
+                self.wss.send('42["tick"]')
+            
             if "authorization/reject" in str(message):
                 print("Token rejected, making automatic reconnection.")
                 logger.debug("Token rejected, making automatic reconnection.")
@@ -153,9 +154,10 @@ class WebsocketClient(object):
                         }
                     }
                     self.api.realtime_sentiment[i[0]] = result
-        except:
-            pass
-        global_value.ssl_Mutual_exclusion = False
+        except Exception as e:
+            logger.error(f"Exception in on_message: {e}")
+        finally:
+            global_value.ssl_Mutual_exclusion = False
 
     def on_error(self, wss, error):
         """Method to process websocket errors."""

@@ -24,7 +24,11 @@ class GetHistory(Resource):
             "content-type": "application/json",
             "accept": "application/json",
         }
-        response = self._get(headers=headers)
+        import asyncio
+        from functools import partial
+        loop = asyncio.get_event_loop()
+        func = partial(self._get, headers=headers)
+        response = await loop.run_in_executor(None, func)
         if response:
             return response.json()
         return {}
