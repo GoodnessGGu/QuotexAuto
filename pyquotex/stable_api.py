@@ -623,10 +623,11 @@ class Quotex:
         await self.get_server_time()
         self.api.buy(amount, asset, direction, duration, request_id, is_fast_option)
 
-        count = 0.1
+        count = 0
+        timeout = 30 # Max 30 seconds to wait for WS confirmation
         while self.api.buy_id is None:
-            count += 0.1
-            if count > duration:
+            count += 0.2
+            if count > timeout:
                 status_buy = False
                 break
             await asyncio.sleep(0.2)

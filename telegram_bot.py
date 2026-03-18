@@ -329,8 +329,21 @@ async def resilient_buy(amount, asset, direction, duration):
     original_error = "Connection lost"
     try:
         status, buy_info = await quotex_client.buy(amount, asset, direction, duration)
+        
+        # Validation: If it returned a trade, is it the RIGHT one?
+        if isinstance(buy_info, dict) and 'asset' in buy_info:
+            b_asset = buy_info.get('asset', '').upper()
+            target_clean = asset.replace("-OTC", "").replace("_otc", "").replace("/", "").upper()
+            b_asset_clean = b_asset.replace("_otc", "").replace("/", "").upper()
+            
+            if b_asset_clean != target_clean:
+                logger.warning(f"API returned IRRELEVANT trade: {b_asset} vs expected {asset}. Treating as failure.")
+                status = False
+                buy_info = f"Mismatched Asset: {b_asset}"
+
         if status:
             return status, buy_info
+        
         original_error = buy_info
         logger.warning(f"Buy failed via WebSocket for {asset}: {buy_info}. Checking history...")
     except Exception as e:
@@ -338,15 +351,20 @@ async def resilient_buy(amount, asset, direction, duration):
         logger.error(f"Exception during buy for {asset}: {e}. checking history...")
     
     # Connection error or timeout - check history
-    await asyncio.sleep(2) # Give it a moment to appear in history
+    await asyncio.sleep(3) # Give it a bit more time
     try:
         history = await quotex_client.get_history()
+        if not history:
+            logger.debug("History is empty. No trade found.")
+        
         # Look for a trade matching this asset, amount, and direction opened very recently
         now_ts = int(time.time())
-        logger.debug(f"Checking history for {asset} {direction} ${amount} around {now_ts}")
+        target_asset = asset.replace("-OTC", "").replace("_otc", "").replace("/", "").upper()
+        
+        logger.debug(f"Checking history for {target_asset} around {now_ts}")
         for trade in history:
-            t_asset = trade.get('symbol', '').replace("_otc", "").upper()
-            target_asset = asset.replace("-OTC", "").replace("_otc", "").replace("/", "").upper()
+            t_asset_full = trade.get('symbol', '').upper()
+            t_asset = t_asset_full.replace("_otc", "").replace("/", "").upper()
             
             t_amount = float(trade.get('amount', 0))
             t_command = trade.get('command') # 0=call, 1=put
@@ -359,20 +377,21 @@ async def resilient_buy(amount, asset, direction, duration):
             time_diff = abs(now_ts - t_time)
             amount_diff = abs(t_amount - amount)
 
-            # Match criteria
+            # Match criteria: Same asset, same amount, same direction, within last 60 seconds
             if (t_asset == target_asset and 
                 amount_diff < 0.01 and 
                 t_dir == direction and 
-                time_diff < 300): # 5 minute window
+                time_diff < 60): # More strict: 1 minute
                 
                 logger.info(f"Matched 'lost' trade in history: {trade.get('ticket')} (Time diff: {time_diff}s)")
                 return True, {'id': trade.get('ticket'), 'amount': t_amount}
             
             # Log near misses for debugging
             if t_asset == target_asset and time_diff < 600:
-                logger.debug(f"Near miss in history: {t_asset} {t_dir} ${t_amount} at {t_time} (diffs: time={time_diff}s, amt={amount_diff}, dir_match={t_dir==direction})")
+                logger.debug(f"Near miss in history: {t_asset} {t_dir} ${t_amount} (diffs: time={time_diff}s, amt={amount_diff})")
     except Exception as e:
         logger.error(f"Failed to fetch history for resilience: {e}")
+
 
     return False, f"{original_error}/Trade not found in history"
 
