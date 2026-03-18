@@ -464,7 +464,7 @@ class QuotexAPI(object):
             print(msg)
 
         if not status:
-            sys.exit(1)
+            raise RuntimeError(msg)
 
         global_value.SSID = self.session_data.get("token")
 
