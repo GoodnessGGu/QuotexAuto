@@ -139,7 +139,7 @@ START_TIME = datetime.now()
 SIGNAL_PATTERNS = {
     "list_signals": re.compile(r"(?P<time>\d{2}:\d{2});(?P<asset>[A-Z]{3,8}(?:-OTC)?);(?P<direction>UP|DOWN|PUT|CALL|BUY|SELL);(?P<duration>\d+)", re.IGNORECASE),
     "magic_trader": re.compile(r"(?P<asset>[A-Z]{3,5}/[A-Z]{3,5})\s*;\s*(?P<time>\d{2}:\d{2})\s*;\s*(?P<direction>PUT|CALL|BUY|SELL|UP|DOWN)", re.IGNORECASE),
-    "dream_signals": re.compile(r"(?P<asset>[A-Z]{6}-OTC)\s+(?P<time>\d{2}:\d{2}):(?P<direction>UP|DOWN|PUT|CALL|BUY|SELL)", re.IGNORECASE),
+    "dream_signals": re.compile(r"(?P<asset>[A-Z]{3,5}/[A-Z]{3,5})\s*(?P<otc>\(OTC\))?\s*(?P<time>\d{1,2}:\d{2})\s*(?P<direction>UP|DOWN|PUT|CALL|BUY|SELL)", re.IGNORECASE),
     "elite_trader": re.compile(r"Asset:\s*(?P<asset>[A-Z]{3,5}/[A-Z]{3,5})\s*(?P<otc>\(OTC\))?[\s\S]*Direction:.*?(?P<direction>BUY|SELL|UP|DOWN|CALL|PUT)[\s\S]*Entry:\s*(?P<time>\d{2}:\d{2})", re.IGNORECASE),
     "bell_signal": re.compile(r"Trade:\s*(?P<asset>[A-Z\s/]+)\s*(?P<otc>\(OTC\))?[\s\S]*Timer:\s*(?P<duration>\d+)\s*minute[s]?[\s\S]*Entry:\s*(?P<time>\d{1,2}:\d{2}\s*(?:AM|PM))[\s\S]*Direction:\s*(?P<direction>BUY|SELL|UP|DOWN|CALL|PUT)", re.IGNORECASE),
     "albuquerque_v3": re.compile(r"(?P<asset>[A-Z]{3,8}(?:-OTC)?)\s+(?P<time>\d{1,2}:\d{2}):(?P<direction>UP|DOWN|PUT|CALL|BUY|SELL)", re.IGNORECASE),
