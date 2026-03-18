@@ -102,6 +102,12 @@ def parse_duration(text: str) -> int:
         return int(m.group(1)) * 60
     return settings.DEFAULT_DURATION
 
+def get_progress_bar(percent, width=10):
+    """Generate a visual progress bar string."""
+    filled = int(width * percent / 100)
+    bar = "█" * filled + "░" * (width - filled)
+    return f"|{bar}| {percent:.0f}%"
+
 
 state = load_state()
 
@@ -126,6 +132,8 @@ SIGNAL_PATTERNS = {
     "magic_trader": re.compile(r"(?P<asset>[A-Z]{3,5}/[A-Z]{3,5})\s*;\s*(?P<time>\d{2}:\d{2})\s*;\s*(?P<direction>PUT|CALL|BUY|SELL|UP|DOWN)", re.IGNORECASE),
     "dream_signals": re.compile(r"(?P<asset>[A-Z]{6}-OTC)\s+(?P<time>\d{2}:\d{2}):(?P<direction>UP|DOWN|PUT|CALL|BUY|SELL)", re.IGNORECASE),
     "elite_trader": re.compile(r"Asset:\s*(?P<asset>[A-Z]{3,5}/[A-Z]{3,5})\s*(?P<otc>\(OTC\))?[\s\S]*Direction:.*?(?P<direction>BUY|SELL|UP|DOWN|CALL|PUT)[\s\S]*Entry:\s*(?P<time>\d{2}:\d{2})", re.IGNORECASE),
+    "bell_signal": re.compile(r"Trade:\s*(?P<asset>[A-Z\s/]+)\s*(?P<otc>\(OTC\))?[\s\S]*Timer:\s*(?P<duration>\d+)\s*minute[s]?[\s\S]*Entry:\s*(?P<time>\d{1,2}:\d{2}\s*(?:AM|PM))[\s\S]*Direction:\s*(?P<direction>BUY|SELL|UP|DOWN|CALL|PUT)", re.IGNORECASE),
+    "albuquerque_v3": re.compile(r"(?P<asset>[A-Z]{3,8}(?:-OTC)?)\s+(?P<time>\d{1,2}:\d{2}):(?P<direction>UP|DOWN|PUT|CALL|BUY|SELL)", re.IGNORECASE),
 }
 
 # Direction Mapping
@@ -193,7 +201,7 @@ async def init_quotex():
 
 # --- LOGIC UTILS ---
 
-async def wait_until(target_time_str, offset_seconds=0):
+async def wait_until(target_time_str, offset_seconds=0, telegram_msg=None, base_text=""):
     try:
         signal_tz = pytz.timezone(config.SIGNAL_TIMEZONE)
         now_signal_tz = datetime.now(signal_tz)
@@ -206,22 +214,40 @@ async def wait_until(target_time_str, offset_seconds=0):
         if target_time < now_signal_tz - timedelta(minutes=1):
             target_time = target_time + timedelta(days=1)
             
-        now_local = datetime.now().astimezone()
+        now_local = datetime.now(pytz.utc).astimezone() # Ensure timezone aware
         target_time_local = target_time.astimezone(now_local.tzinfo)
         
-        wait_seconds = (target_time_local - now_local).total_seconds() - offset_seconds
+        total_wait = (target_time_local - now_local).total_seconds() - offset_seconds
         
-        if wait_seconds < -60:
+        if total_wait < -60:
             return False # Already passed
             
-        if wait_seconds > 0:
-            if offset_seconds == 0:
-                print(f"{CLR['YELLOW']}⏳ Precision wait: {wait_seconds:.2f}s remaining...{CLR['END']}")
+        if total_wait > 0:
+            # If we have a telegram message, update it live
+            if telegram_msg:
+                start_time = time.time()
+                while time.time() - start_time < total_wait:
+                    remaining = total_wait - (time.time() - start_time)
+                    if remaining <= 0: break
+                    
+                    # Update every 5 seconds if far away, every 1s if close
+                    update_step = 5 if remaining > 15 else 1
+                    
+                    try:
+                        time_display = format_seconds(remaining)
+                        new_text = f"{base_text}\n\n⏳ **Status**: `Ready in {time_display}`"
+                        await telegram_msg.edit(new_text)
+                    except: pass # Catch flood errors or message deleted
+                    
+                    await asyncio.sleep(update_step)
             else:
-                readable_wait = format_seconds(wait_seconds)
-                print(f"{CLR['YELLOW']}⏳ Waiting {readable_wait} until warm-up phase...{CLR['END']}")
-            
-            await asyncio.sleep(wait_seconds)
+                # Fallback to standard sleep
+                if offset_seconds == 0:
+                    print(f"{CLR['YELLOW']}⏳ Precision wait: {total_wait:.2f}s remaining...{CLR['END']}")
+                else:
+                    readable_wait = format_seconds(total_wait)
+                    print(f"{CLR['YELLOW']}⏳ Waiting {readable_wait} until warm-up phase...{CLR['END']}")
+                await asyncio.sleep(total_wait)
         
         return True
     except Exception as e:
@@ -246,10 +272,12 @@ async def check_result(asset, direction, duration, buy_info, stake):
         if payout is None:
             return 'Unknown'
             
-        payout = float(payout)
-        if payout > stake:
+        payout = round(float(payout), 2)
+        compare_stake = round(float(stake), 2)
+        
+        if payout > compare_stake:
             return 'Win'
-        elif payout == stake:
+        elif payout == compare_stake:
             return 'Doji'
         else:
             return 'Loss'
@@ -264,17 +292,19 @@ async def resilient_buy(amount, asset, direction, duration):
     """Attempt to buy, but check history if connection fails. Returns (status, buy_info)."""
     
     # Reset PyQuotex internal error state before attempting to buy. 
-    # Otherwise, one previous error (like not_money) fails all future trades instantly.
     from pyquotex import global_value
     global_value.check_websocket_if_error = False
     global_value.websocket_error_reason = None
     
+    original_error = "Connection lost"
     try:
         status, buy_info = await quotex_client.buy(amount, asset, direction, duration)
         if status:
             return status, buy_info
+        original_error = buy_info
         logger.warning(f"Buy failed via WebSocket for {asset}: {buy_info}. Checking history...")
     except Exception as e:
+        original_error = str(e)
         logger.error(f"Exception during buy for {asset}: {e}. checking history...")
     
     # Connection error or timeout - check history
@@ -293,7 +323,6 @@ async def resilient_buy(amount, asset, direction, duration):
             t_dir = "call" if t_command == 0 else "put"
             t_time = int(trade.get('open_time_timestamp', 0))
             
-            # If t_time is in ms, convert to seconds
             if t_time > 1e11:
                 t_time //= 1000
 
@@ -315,7 +344,7 @@ async def resilient_buy(amount, asset, direction, duration):
     except Exception as e:
         logger.error(f"Failed to fetch history for resilience: {e}")
 
-    return False, "Connection lost/Trade not found in history"
+    return False, f"{original_error}/Trade not found in history"
 
 async def resilient_check_result(asset, direction, duration, buy_info, stake):
     """Check result, but fallback to history if WebSocket check fails."""
@@ -375,6 +404,7 @@ async def execute_martingale_trade(signal, silent=False):
             f"⏰ **TIME**     : `{time_str}`\n"
             f"📈 **ACTION**   : **{dir_icon}**\n"
             f"⏱️ **DURATION** : `{duration}s`\n"
+            f"🛠️ **FORMAT**   : `{signal.get('source_format', 'Unknown')}`\n"
             f"━━━━━━━━━━━━━━━━━━\n"
             f"📡 **SOURCE**   : `{channel_name}`"
         )
@@ -385,7 +415,7 @@ async def execute_martingale_trade(signal, silent=False):
             logger.error(f"Failed to send signal notification: {e}")
     
     # --- Wait until warm-up time ---
-    if not await wait_until(time_str, offset_seconds=10):
+    if not await wait_until(time_str, offset_seconds=10, telegram_msg=notify_msg, base_text=text):
         if notify_msg:
             try:
                 await notify_msg.edit(notify_msg.text + "\n\n⚠️ _Signal expired — skipped._", buttons=None)
@@ -410,7 +440,7 @@ async def execute_martingale_trade(signal, silent=False):
         return
         
     # --- Precision Wait ---
-    if not await wait_until(time_str, offset_seconds=0):
+    if not await wait_until(time_str, offset_seconds=0, telegram_msg=notify_msg, base_text=text):
         pending_signals.pop(sig_key, None)
         return
 
@@ -520,6 +550,29 @@ async def execute_martingale_trade(signal, silent=False):
         expiry = datetime.now() + timedelta(seconds=duration)
         active_trades[trade_id] = {"asset": asset, "direction": direction, "amount": amount, "expiry": expiry}
         
+        # --- Early Result Polling ---
+        start_trade_time = time.time()
+        poll_start_offset = 2
+        while time.time() - start_trade_time < (duration - poll_start_offset):
+            elapsed = time.time() - start_trade_time
+            remaining = duration - elapsed
+            percent = (elapsed / duration) * 100
+            
+            if notify_msg:
+                try:
+                    p_bar = get_progress_bar(percent)
+                    new_text = f"{text}\n\n💹 **Status**: `Trade Live ({step_label})`\n`{p_bar}`\n⏳ `Ends in {int(remaining)}s`"
+                    await notify_msg.edit(new_text)
+                except: pass
+            
+            await asyncio.sleep(2) # Refresh bar every 2 seconds
+            if remaining <= poll_start_offset: break
+
+        # Final Verification
+        if notify_msg:
+            try: await notify_msg.edit(text + f"\n\n🔍 **Status**: `Verifying {step_label} (Early Detection)...`")
+            except: pass
+
         result = await resilient_check_result(asset, direction, duration, buy_info, amount)
         active_trades.pop(trade_id, None)
         
@@ -1034,9 +1087,20 @@ async def process_text_signals(text, event, is_dm=False):
             else:
                 duration = parse_duration(text)
                 
+            # Time Normalization (Handle 11:40 PM -> 23:40)
+            time_str = data['time'].strip().upper()
+            if "AM" in time_str or "PM" in time_str:
+                try:
+                    # Clean up any extra spaces before AM/PM
+                    t_clean = re.sub(r'\s+', ' ', time_str)
+                    t_dt = datetime.strptime(t_clean, "%I:%M %p")
+                    time_str = t_dt.strftime("%H:%M")
+                except Exception as e:
+                    logger.error(f"Failed to parse AM/PM time '{time_str}': {e}")
+            
             sig = {
                 "asset": asset_name,
-                "time": data['time'],
+                "time": time_str,
                 "direction": direction,
                 "duration": duration,
                 "source_format": name,
@@ -1110,6 +1174,7 @@ async def process_text_signals(text, event, is_dm=False):
         dur_display = format_seconds(sig['duration'])
         print_signal_summary(sig['channel_name'], sig['asset'], sig['time'], sig['direction'])
         print(f"{CLR['BLUE']}Duration:  {CLR['END']}{dur_display}")
+        print(f"{CLR['BLUE']}Format:    {CLR['END']}{sig['source_format']}")
         
         # Schedule with silent=is_batch
         asyncio.create_task(execute_martingale_trade(sig, silent=is_batch))

@@ -4,7 +4,7 @@ Modify these values to customize your trading strategy
 """
 
 # Trading Parameters
-INITIAL_AMOUNT = 50  # Initial trade amount in USD
+INITIAL_AMOUNT = 1  # Initial trade amount in USD
 MARTINGALE_STEPS = 2  # Maximum number of martingale steps (0 = no martingale, 1 = one retry, etc.)
 MARTINGALE_MULTIPLIER = 2  # How much to multiply the amount on each loss (2 = double)
 
