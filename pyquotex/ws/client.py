@@ -1,4 +1,5 @@
 """Module for Quotex websocket."""
+import re
 import json
 import time
 import logging
@@ -56,9 +57,14 @@ class WebsocketClient(object):
                 global_value.started_listen_instruments = True
 
             try:
-                message = message[1:].decode()
-                logger.debug(message)
-                message = json.loads(message)
+                # Robust extraction: find the first [ or { to start parsing JSON
+                raw = message.decode() if isinstance(message, bytes) else str(message)
+                match = re.search(r'[\[\{].*', raw)
+                if not match:
+                    return # No JSON payload found
+                
+                payload = match.group(0)
+                message = json.loads(payload)
                 self.api.wss_message = message
                 if "call" in str(message) or 'put' in str(message):
                     self.api.instruments = message
@@ -137,15 +143,18 @@ class WebsocketClient(object):
                         "low": candle[4],
                         "ticks": candle[5]
                     } for candle in message["candles"]]
-            elif len(message[0]) == 4:
+            elif isinstance(message, list) and len(message) > 0 and isinstance(message[0], (list, tuple)) and len(message[0]) == 4:
                 result = {
                     "time": message[0][1],
                     "price": message[0][2]
                 }
-                self.api.realtime_price[message[0][0]].append(result)
+                asset_key = message[0][0]
+                if asset_key not in self.api.realtime_price:
+                    self.api.realtime_price[asset_key] = []
+                self.api.realtime_price[asset_key].append(result)
                 self.api.realtime_candles[self.api.current_asset] = message[0]
                 #print(self.api.realtime_candles)
-            elif len(message[0]) == 2:
+            elif isinstance(message, list) and len(message) > 0 and isinstance(message[0], (list, tuple)) and len(message[0]) == 2:
                 for i in message:
                     result = {
                         "sentiment": {

@@ -406,16 +406,22 @@ async def resilient_check_result(asset, direction, duration, buy_info, stake):
     if not trade_id:
         return 'Unknown'
 
-    try:
-        history = await quotex_client.get_history()
-        for trade in history:
-            if trade.get('ticket') == trade_id:
-                payout = float(trade.get('profit', 0))
-                if payout > stake: return 'Win'
-                if payout == stake: return 'Doji'
-                return 'Loss'
-    except Exception as e:
-        logger.error(f"Failed to fetch history result: {e}")
+    # Retry history check up to 3 times if not found
+    for attempt in range(3):
+        try:
+            history = await quotex_client.get_history()
+            for trade in history:
+                if str(trade.get('ticket')) == str(trade_id):
+                    payout = float(trade.get('profit', 0))
+                    if payout > stake: return 'Win'
+                    if payout == stake: return 'Doji'
+                    return 'Loss'
+            
+            logger.debug(f"Trade {trade_id} not found in history (attempt {attempt+1}/3). Retrying...")
+            await asyncio.sleep(4) # Wait and retry
+        except Exception as e:
+            logger.error(f"Failed to fetch history result (attempt {attempt+1}): {e}")
+            await asyncio.sleep(2)
         
     return 'Unknown'
 
