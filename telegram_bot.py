@@ -176,22 +176,14 @@ async def init_quotex():
         if config.QUOTEX_SESSION_JSON:
             try:
                 session_data = json.loads(config.QUOTEX_SESSION_JSON)
-                
-                # If a specific User-Agent is provided in ENV, override the one from the JSON
                 if config.QUOTEX_USER_AGENT:
                     session_data["user_agent"] = config.QUOTEX_USER_AGENT
-                
                 with open(session_file, "w") as f:
                     json.dump(session_data, f, indent=4)
-                
-                # Success log should be visible in Railway console
                 print(f"{CLR['CYAN']}Quotex session restored from environment variable.{CLR['END']}")
                 logger.info("Quotex session restored from environment variable.")
-                if config.QUOTEX_USER_AGENT:
-                    logger.info(f"Using custom User-Agent override: {config.QUOTEX_USER_AGENT}")
             except Exception as e:
                 logger.error(f"Failed to load QUOTEX_SESSION_JSON: {e}")
-                print(f"{CLR['RED']}Error loading QUOTEX_SESSION_JSON: {e}{CLR['END']}")
 
         quotex_client = Quotex(
             email=config.QUOTEX_EMAIL,
@@ -200,13 +192,42 @@ async def init_quotex():
             root_path=str(DATA_DIR),
             user_agent=user_agent
         )
-        connected, msg = await quotex_client.connect()
+        
+        try:
+            connected, msg = await quotex_client.connect()
+        except Exception as e:
+            connected, msg = False, str(e)
+            logger.error(f"Initial connection crash: {e}")
+
+        # If connection fails or crashes, try ONE fresh login without the session file
+        if not connected:
+            print(f"{CLR['YELLOW']}Retrying with fresh login... (Internal error or session expired){CLR['END']}")
+            logger.warning(f"Connection failed ({msg}). Retrying with fresh login...")
+            
+            if session_file.exists():
+                session_file.unlink() # Delete session file to force fresh login
+            
+            try:
+                # Re-initialize for a clean state
+                quotex_client = Quotex(
+                    email=config.QUOTEX_EMAIL,
+                    password=config.QUOTEX_PASSWORD,
+                    lang="en",
+                    root_path=str(DATA_DIR),
+                    user_agent=user_agent
+                )
+                connected, msg = await quotex_client.connect()
+            except Exception as e:
+                connected, msg = False, str(e)
+                logger.error(f"Redo connection crash: {e}")
+
         if connected:
             print(f"{CLR['GREEN']}{CLR['BOLD']}Quotex Connected Successfully!{CLR['END']}")
             await quotex_client.change_account(state["account_mode"])
         else:
             print(f"{CLR['RED']}{CLR['BOLD']}Quotex Connection Failed: {msg}{CLR['END']}")
             logger.error(f"Quotex connection failed: {msg}")
+
 
 # --- LOGIC UTILS ---
 
