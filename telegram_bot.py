@@ -333,8 +333,8 @@ async def resilient_buy(amount, asset, direction, duration):
         # Validation: If it returned a trade, is it the RIGHT one?
         if isinstance(buy_info, dict) and 'asset' in buy_info:
             b_asset = buy_info.get('asset', '').upper()
-            target_clean = asset.replace("-OTC", "").replace("_otc", "").replace("/", "").upper()
-            b_asset_clean = b_asset.replace("_otc", "").replace("/", "").upper()
+            target_clean = asset.upper().replace("-OTC", "").replace("_OTC", "").replace("/", "").strip()
+            b_asset_clean = b_asset.upper().replace("-OTC", "").replace("_OTC", "").replace("/", "").strip()
             
             if b_asset_clean != target_clean:
                 logger.warning(f"API returned IRRELEVANT trade: {b_asset} vs expected {asset}. Treating as failure.")
@@ -359,12 +359,12 @@ async def resilient_buy(amount, asset, direction, duration):
         
         # Look for a trade matching this asset, amount, and direction opened very recently
         now_ts = int(time.time())
-        target_asset = asset.replace("-OTC", "").replace("_otc", "").replace("/", "").upper()
+        target_asset = asset.upper().replace("-OTC", "").replace("_OTC", "").replace("/", "").strip()
         
         logger.debug(f"Checking history for {target_asset} around {now_ts}")
         for trade in history:
             t_asset_full = trade.get('symbol', '').upper()
-            t_asset = t_asset_full.replace("_otc", "").replace("/", "").upper()
+            t_asset = t_asset_full.upper().replace("-OTC", "").replace("_OTC", "").replace("/", "").strip()
             
             t_amount = float(trade.get('amount', 0))
             t_command = trade.get('command') # 0=call, 1=put
