@@ -316,17 +316,17 @@ async def check_result(asset, direction, duration, buy_info, stake):
         logger.info(f"Trade {trade_id} result: profit={profit} (stake={stake})")
         
         if profit > 0:
-            return 'Win'
+            return 'Win', profit
         elif profit == 0:
-            return 'Doji'
+            return 'Doji', 0.0
         else:
-            return 'Loss'
+            return 'Loss', profit
     except asyncio.TimeoutError:
         logger.error(f"Timeout waiting for result on trade {trade_id}")
-        return 'Unknown'
+        return 'Unknown', 0.0
     except Exception as e:
         logger.error(f"Error checking result: {e}")
-        return 'Unknown'
+        return 'Unknown', 0.0
 
 async def resilient_buy(amount, asset, direction, duration):
     """Attempt to buy, but check history if connection fails. Returns (status, buy_info)."""
@@ -407,14 +407,14 @@ async def resilient_buy(amount, asset, direction, duration):
 
 async def resilient_check_result(asset, direction, duration, buy_info, stake):
     """Check result, but fallback to history if WebSocket check fails."""
-    result = await check_result(asset, direction, duration, buy_info, stake)
+    result, profit = await check_result(asset, direction, duration, buy_info, stake)
     if result != 'Unknown':
-        return result
+        return result, profit
         
     logger.warning(f"Result 'Unknown' via WebSocket for {asset}. Checking history fallback...")
     trade_id = buy_info.get('id')
     if not trade_id:
-        return 'Unknown'
+        return 'Unknown', 0.0
 
     # Retry history check up to 3 times if not found
     for attempt in range(3):
@@ -424,9 +424,9 @@ async def resilient_check_result(asset, direction, duration, buy_info, stake):
                 if str(trade.get('ticket')) == str(trade_id):
                     profit = float(trade.get('profit', 0))
                     logger.info(f"History fallback: trade {trade_id} profit={profit}")
-                    if profit > 0: return 'Win'
-                    if profit == 0: return 'Doji'
-                    return 'Loss'
+                    if profit > 0: return 'Win', profit
+                    if profit == 0: return 'Doji', 0.0
+                    return 'Loss', profit
             
             logger.debug(f"Trade {trade_id} not found in history (attempt {attempt+1}/3). Retrying...")
             await asyncio.sleep(4) # Wait and retry
@@ -434,7 +434,7 @@ async def resilient_check_result(asset, direction, duration, buy_info, stake):
             logger.error(f"Failed to fetch history result (attempt {attempt+1}): {e}")
             await asyncio.sleep(2)
         
-    return 'Unknown'
+    return 'Unknown', 0.0
 
 async def execute_martingale_trade(signal, silent=False):
     asset = signal['asset']
@@ -659,11 +659,11 @@ async def execute_martingale_trade(signal, silent=False):
             try: await notify_msg.edit(text + f"\n\n🔍 **Status**: `Verifying {step_label} (Early Detection)...`")
             except: pass
 
-        result = await resilient_check_result(asset, direction, duration, buy_info, amount)
+        result, profit = await resilient_check_result(asset, direction, duration, buy_info, amount)
         active_trades.pop(trade_id, None)
         
-        gale_history.append({"step": step_label, "amount": amount, "result": result})
-        print(f"{CLR['GREEN'] if result == 'Win' else CLR['RED'] if result == 'Loss' else CLR['YELLOW']}  ↳ {step_label}: {result}{CLR['END']}")
+        gale_history.append({"step": step_label, "amount": amount, "result": result, "profit": profit})
+        print(f"{CLR['GREEN'] if result == 'Win' else CLR['RED'] if result == 'Loss' else CLR['YELLOW']}  ↳ {step_label}: {result} (PnL: {profit:.2f}){CLR['END']}")
         
         if result in ("Win", "Doji"):
             # Stop Martingale on Win or Doji (Draw)
@@ -676,22 +676,30 @@ async def execute_martingale_trade(signal, silent=False):
     
     # --- Send Result Summary to Admin ---
     if admin_id and gale_history:
-        final = gale_history[-1]['result']
+        final_trade = gale_history[-1]
+        final = final_trade['result']
+        
+        # Calculate Total PnL across all steps (Entries + Gales)
+        total_pnl = sum(g.get('profit', 0.0) for g in gale_history)
+        
+        # Determine the header string
         if final == "Win":
             result_header = "✅ **WIN**"
-            result_icon = "🟢"
         elif final == "Doji":
             result_header = "➖ **DOJI** (Draw)"
-            result_icon = "⚪"
         else:
             result_header = "❌ **LOSS**"
-            result_icon = "🔴"
+            
+        # Add the total PnL format
+        pnl_formatted = f"+${total_pnl:.2f} 🟩" if total_pnl > 0 else f"-${abs(total_pnl):.2f} 🟥" if total_pnl < 0 else "$0.00 ⬜"
         
         # Prepare history block
         gale_lines = ""
         for g in gale_history:
             g_icon = "✅" if g['result'] == "Win" else "❌" if g['result'] == "Loss" else "➖"
-            gale_lines += f"  {g_icon} {g['step']}: `${g['amount']:.2f}`\n"
+            g_profit = g.get('profit', 0.0)
+            g_profit_str = f"(+{g_profit:.2f})" if g_profit > 0 else f"({g_profit:.2f})"
+            gale_lines += f"  {g_icon} {g['step']}: `${g['amount']:.2f}` {g_profit_str}\n"
         
         summary = (
             f"🏆 **TRADE COMPLETED**\n"
@@ -699,6 +707,7 @@ async def execute_martingale_trade(signal, silent=False):
             f"📊 **ASSET**  : `{asset}`\n"
             f"📈 **ACTION** : **{dir_icon}**\n"
             f"✨ **RESULT** : **{result_header}**\n"
+            f"💰 **NET PnL** : **{pnl_formatted}**\n"
             f"━━━━━━━━━━━━━━━━━━\n"
             f"📋 **HISTORY** :\n{gale_lines}"
             f"━━━━━━━━━━━━━━━━━━"
