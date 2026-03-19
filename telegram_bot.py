@@ -121,24 +121,23 @@ def get_progress_bar(percent, width=10):
 state = load_state()
 
 # Clients
+from telethon.sessions import StringSession, MemorySession
+
 user_sess = config.TELEGRAM_USER_SESSION
 if user_sess:
     user_sess = user_sess.strip().strip('"').strip("'")
 else:
     user_sess = str(DATA_DIR / 'quotex_bot_session')
 
-bot_sess = config.TELEGRAM_BOT_SESSION
-if bot_sess:
-    bot_sess = bot_sess.strip().strip('"').strip("'")
-else:
-    bot_sess = str(DATA_DIR / 'interactive_bot_ui_session')
-
 user_client = TelegramClient(
     StringSession(user_sess) if config.TELEGRAM_USER_SESSION else user_sess, 
     config.API_ID, config.API_HASH
 )
+
+# Bot clients authenticated via BOT_TOKEN do not need persistent sessions.
+# Using MemorySession prevents AuthKeyDuplicatedError completely, ensuring Railway stability.
 bot_client = TelegramClient(
-    StringSession(bot_sess) if config.TELEGRAM_BOT_SESSION else bot_sess, 
+    MemorySession(), 
     config.API_ID, config.API_HASH
 )
 quotex_client = None
