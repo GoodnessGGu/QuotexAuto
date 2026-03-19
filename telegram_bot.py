@@ -143,6 +143,7 @@ SIGNAL_PATTERNS = {
     "elite_trader": re.compile(r"Asset:\s*(?P<asset>[A-Z]{3,5}/[A-Z]{3,5})\s*(?P<otc>\(OTC\))?[\s\S]*Direction:.*?(?P<direction>BUY|SELL|UP|DOWN|CALL|PUT)[\s\S]*Entry:\s*(?P<time>\d{2}:\d{2})", re.IGNORECASE),
     "bell_signal": re.compile(r"Trade:\s*(?P<asset>[A-Z\s/]+)\s*(?P<otc>\(OTC\))?[\s\S]*Timer:\s*(?P<duration>\d+)\s*minute[s]?[\s\S]*Entry:\s*(?P<time>\d{1,2}:\d{2}\s*(?:AM|PM))[\s\S]*Direction:\s*(?P<direction>BUY|SELL|UP|DOWN|CALL|PUT)", re.IGNORECASE),
     "albuquerque_v3": re.compile(r"(?P<asset>[A-Z]{3,8}(?:-OTC)?)\s+(?P<time>\d{1,2}:\d{2}):(?P<direction>UP|DOWN|PUT|CALL|BUY|SELL)", re.IGNORECASE),
+    "wolves_signals": re.compile(r"📊\s*(?P<asset>[A-Z]{3,5}/?[A-Z]{3,5}(?:-OTC)?)\s*(?P<time>\d{1,2}:\d{2})\s*(?P<direction>UP|DOWN|PUT|CALL|BUY|SELL)", re.IGNORECASE),
 }
 
 # Direction Mapping

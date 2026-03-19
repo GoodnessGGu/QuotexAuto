@@ -22,7 +22,8 @@ CHANNELS = {
     "elite_trader": -1001891254432,
     "magic_trader": -1001940077808,
     "dream_signals": -1002078184249,
-    "test_channel": -1003373351023  # Alburquerque
+    "test_channel": -1003373351023,  # Alburquerque
+    "wolves_signals": -1001641305863
 }
 
 # Try to convert CHANNEL_ID to int if it looks like one
