@@ -293,21 +293,21 @@ async def check_result(asset, direction, duration, buy_info, stake):
     
     logger.info(f"Waiting for result on trade {trade_id} (up to {duration + 10}s)...")
     try:
-        # quotex_client.check_win now returns the actual profit/payout amount
-        payout = await asyncio.wait_for(
+        # check_win returns the net profit: positive = win, negative = loss, zero = doji
+        profit = await asyncio.wait_for(
             quotex_client.check_win(trade_id),
             timeout=duration + 30
         )
         
-        if payout is None:
+        if profit is None:
             return 'Unknown'
             
-        payout = round(float(payout), 2)
-        compare_stake = round(float(stake), 2)
+        profit = round(float(profit), 2)
+        logger.info(f"Trade {trade_id} result: profit={profit} (stake={stake})")
         
-        if payout > compare_stake:
+        if profit > 0:
             return 'Win'
-        elif payout == compare_stake:
+        elif profit == 0:
             return 'Doji'
         else:
             return 'Loss'
@@ -412,9 +412,10 @@ async def resilient_check_result(asset, direction, duration, buy_info, stake):
             history = await quotex_client.get_history()
             for trade in history:
                 if str(trade.get('ticket')) == str(trade_id):
-                    payout = float(trade.get('profit', 0))
-                    if payout > stake: return 'Win'
-                    if payout == stake: return 'Doji'
+                    profit = float(trade.get('profit', 0))
+                    logger.info(f"History fallback: trade {trade_id} profit={profit}")
+                    if profit > 0: return 'Win'
+                    if profit == 0: return 'Doji'
                     return 'Loss'
             
             logger.debug(f"Trade {trade_id} not found in history (attempt {attempt+1}/3). Retrying...")
@@ -493,6 +494,22 @@ async def execute_martingale_trade(signal, silent=False):
         logger.info(f"Bot stopped during warm-up. Trade cancelled.")
         pending_signals.pop(sig_key, None)
         return
+
+    # --- WARMUP: Resolve final asset NOW (before countdown) ---
+    # Check if the asset is open; if not, switch to OTC variant immediately
+    resolved_asset, asset_open_info = await quotex_client.get_available_asset(asset, force_open=True)
+    if resolved_asset != asset:
+        print(f"{CLR['YELLOW']}\u26a0\ufe0f {asset} is closed. Switching to {resolved_asset}{CLR['END']}")
+        logger.info(f"Asset switch during warmup: {asset} -> {resolved_asset}")
+        if admin_id:
+            try:
+                await bot_client.send_message(
+                    admin_id,
+                    f"\u26a0\ufe0f **Asset Switch**\n`{asset}` is closed \u2014 trading `{resolved_asset}` instead."
+                )
+            except: pass
+        asset = resolved_asset
+        signal['asset'] = resolved_asset  # Keep signal state consistent
         
     # --- Precision Wait ---
     if not await wait_until(time_str, offset_seconds=0, telegram_msg=notify_msg, base_text=text):
@@ -560,21 +577,7 @@ async def execute_martingale_trade(signal, silent=False):
     max_steps = state.get("max_gale", settings.MARTINGALE_STEPS)
     gale_history = []
     
-    # --- Resolve final asset (magic_trader: check real pair, fallback to OTC) ---
-    source_format = signal.get('source_format', '')
-    if source_format == 'magic_trader':
-        resolved_asset, asset_open = await quotex_client.get_available_asset(asset, force_open=True)
-        if resolved_asset != asset:
-            print(f"{CLR['YELLOW']}⚠️ {asset} is closed. Switching to {resolved_asset}{CLR['END']}")
-            if admin_id:
-                try:
-                    await bot_client.send_message(
-                        admin_id,
-                        f"⚠️ **Asset Switch**\n`{asset}` is closed — trading `{resolved_asset}` instead."
-                    )
-                except: pass
-            asset = resolved_asset
-    
+    # Asset is already resolved during warmup phase above
     while current_martingale_step <= max_steps:
         step_label = "Entry" if current_martingale_step == 0 else f"Gale {current_martingale_step}"
         print(f"{CLR['BOLD']}EXEC: {step_label} | {asset} | {direction.upper()} | ${amount:.2f}{CLR['END']}")
