@@ -93,13 +93,22 @@ def format_seconds(seconds):
         return f"{hours}h {minutes}m {seconds}s"
     return f"{minutes}m {seconds}s"
 
-_DURATION_RE = re.compile(r'(\d+)\s*minute[s]?\s*until\s*expir', re.IGNORECASE)
+_DURATION_PATTERNS = [
+    re.compile(r'(\d+)\s*minute[s]?\s*(?:until\s*expir|of\s*operation)', re.IGNORECASE),
+    re.compile(r'(?:time|timer|duration|expiry|exp):\s*(\d+)\s*m', re.IGNORECASE),
+    re.compile(r'\bM(\d+)\b', re.IGNORECASE), # Matches "M5", "M15"
+    re.compile(r'(\d+)\s*min', re.IGNORECASE)
+]
 
 def parse_duration(text: str) -> int:
     """Extract duration in seconds from signal text. Falls back to DEFAULT_DURATION."""
-    m = _DURATION_RE.search(text)
-    if m:
-        return int(m.group(1)) * 60
+    for pattern in _DURATION_PATTERNS:
+        m = pattern.search(text)
+        if m:
+            mins = int(m.group(1))
+            if 1 <= mins <= 60: # Sanity check for options trading limits (1-60m)
+                return mins * 60
+                
     return settings.DEFAULT_DURATION
 
 def get_progress_bar(percent, width=10):
