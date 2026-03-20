@@ -12,3 +12,5 @@ websocket-client==1.8.0
 python-dotenv
 telethon
 pytz
+gspread
+google-auth

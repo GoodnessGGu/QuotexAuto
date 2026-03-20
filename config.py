@@ -16,6 +16,8 @@ TELEGRAM_BOT_SESSION = os.getenv("TELEGRAM_BOT_SESSION")
 QUOTEX_SESSION_JSON = os.getenv("QUOTEX_SESSION_JSON")
 QUOTEX_USER_AGENT = os.getenv("QUOTEX_USER_AGENT")
 SIGNAL_TIMEZONE = os.getenv("SIGNAL_TIMEZONE", "America/Sao_Paulo") # Default to Sao Paulo if not set
+GOOGLE_SHEET_ID = os.getenv("GOOGLE_SHEET_ID")
+SERVICE_ACCOUNT_FILE = os.getenv("SERVICE_ACCOUNT_FILE")
 
 # Specific Trading Channels
 CHANNELS = {

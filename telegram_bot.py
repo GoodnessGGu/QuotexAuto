@@ -669,6 +669,23 @@ async def execute_martingale_trade(signal, silent=False):
         gale_history.append({"step": step_label, "amount": amount, "result": result, "profit": profit})
         print(f"{CLR['GREEN'] if result == 'Win' else CLR['RED'] if result == 'Loss' else CLR['YELLOW']}  ↳ {step_label}: {result} (PnL: {profit:.2f}){CLR['END']}")
         
+        # Log to Google Sheets
+        try:
+            from google_sheets import log_trade_execution
+            log_trade_execution({
+                "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "asset": asset,
+                "direction": direction,
+                "duration": duration,
+                "amount": amount,
+                "result": result,
+                "profit": profit,
+                "gale_step": current_martingale_step,
+                "channel": channel_name
+            })
+        except Exception as e:
+            logger.error(f"Failed to log step to Google Sheets: {e}")
+        
         if result in ("Win", "Doji"):
             # Stop Martingale on Win or Doji (Draw)
             break
