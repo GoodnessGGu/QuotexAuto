@@ -141,6 +141,7 @@ bot_client = TelegramClient(
     config.API_ID, config.API_HASH
 )
 quotex_client = None
+quotex_lock = asyncio.Lock() # Prevent concurrent trades on same WebSocket
 START_TIME = datetime.now()
 
 # Signal Patterns
@@ -342,7 +343,14 @@ async def resilient_buy(amount, asset, direction, duration):
     
     original_error = "Connection lost"
     try:
-        status, buy_info = await quotex_client.buy(amount, asset, direction, duration)
+        # Use a Lock to ensure only one 'buy' request is pending at a time on the WebSocket.
+        # This prevents mismatches where the response for Trade A is picked up by Trade B.
+        async with quotex_lock:
+            # Add a 30s timeout here to prevent indefinite hanging if connection stalls
+            status, buy_info = await asyncio.wait_for(
+                quotex_client.buy(amount, asset, direction, duration),
+                timeout=30
+            )
         
         # Validation: If it returned a trade, is it the RIGHT one?
         if isinstance(buy_info, dict) and 'asset' in buy_info:
@@ -360,6 +368,9 @@ async def resilient_buy(amount, asset, direction, duration):
         
         original_error = buy_info
         logger.warning(f"Buy failed via WebSocket for {asset}: {buy_info}. Checking history...")
+    except asyncio.TimeoutError:
+        original_error = "WebSocket Timeout"
+        logger.warning(f"WebSocket timeout while opening {asset}. Checking history...")
     except Exception as e:
         original_error = str(e)
         logger.exception(f"Exception during buy for {asset}: {e}. checking history...")
@@ -485,7 +496,7 @@ async def execute_martingale_trade(signal, silent=False):
             logger.error(f"Failed to send signal notification: {e}")
     
     # --- Wait until warm-up time ---
-    if not await wait_until(time_str, offset_seconds=10, telegram_msg=notify_msg, base_text=text):
+    if not await wait_until(time_str, offset_seconds=20, telegram_msg=notify_msg, base_text=text):
         if notify_msg:
             try:
                 await notify_msg.edit(notify_msg.text + "\n\n⚠️ _Signal expired — skipped._", buttons=None)
@@ -672,7 +683,7 @@ async def execute_martingale_trade(signal, silent=False):
         # Log to Google Sheets
         try:
             from google_sheets import log_trade_execution
-            log_trade_execution({
+            await log_trade_execution({
                 "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                 "asset": asset,
                 "direction": direction,

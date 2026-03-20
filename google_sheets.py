@@ -39,9 +39,11 @@ def get_gspread_client():
         logger.error(f"Failed to initialize Google Sheets client: {e}")
         return None
 
-def log_trade_execution(data: dict):
+import asyncio
+
+def log_trade_execution_sync(data: dict):
     """
-    Log a trade execution to Google Sheets.
+    Log a trade execution to Google Sheets (Synchronous version).
     Expected keys in data:
         timestamp, asset, direction, duration, amount, result, profit, gale_step, channel
     """
@@ -89,6 +91,10 @@ def log_trade_execution(data: dict):
     except Exception as e:
         logger.error(f"Error logging to Google Sheets: {e}")
 
+async def log_trade_execution(data: dict):
+    """Async wrapper for logging to Google Sheets."""
+    await asyncio.to_thread(log_trade_execution_sync, data)
+
 if __name__ == "__main__":
     # Test simple logging
     logging.basicConfig(level=logging.INFO)
@@ -103,4 +109,4 @@ if __name__ == "__main__":
         "gale_step": 0,
         "channel": "TestChannel"
     }
-    log_trade_execution(test_data)
+    asyncio.run(log_trade_execution(test_data))

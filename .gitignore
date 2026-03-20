@@ -11,6 +11,7 @@ session.json
 *.session
 bot_state.json
 *.json.bak
+service_account.json
 session_test_output.txt
 logs.*.json
 *.log
