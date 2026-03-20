@@ -258,10 +258,15 @@ async def wait_until(target_time_str, offset_seconds=0, telegram_msg=None, base_
         
         total_wait = (target_time_local - now_local).total_seconds() - offset_seconds
         
-        if total_wait < -60:
+        if total_wait < -10:
+            logger.warning(f"Skipping signal for {target_time_str}: Arrived too late ({abs(total_wait):.1f}s past target).")
             return False # Already passed
             
         if total_wait > 0:
+            # If we are waiting for more than 12 hours, it's likely for the next day
+            if total_wait > 43200:
+                logger.info(f"Signal for {target_time_str} is scheduled for tomorrow (wait: {format_seconds(total_wait)}).")
+            
             # If we have a telegram message, update it live
             if telegram_msg:
                 start_time = time.time()

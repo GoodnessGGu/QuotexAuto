@@ -33,11 +33,11 @@ async def main():
         await client.start(bot_token=bot_token)
 
     session_string = client.session.save()
-    print("\n✅ Session Generated Successfully!")
+    print("\nSession Generated Successfully!")
     print("\n--- COPY THE STRING BELOW ---")
     print(session_string)
     print("----------------------------\n")
-    print("⚠️  KEEP THIS STRING SECRET! Anyone with this string can access your account.")
+    print("KEEP THIS STRING SECRET! Anyone with this string can access your account.")
     print("Paste this into your Railway Environment Variables as:")
     if session_type == "1":
         print("TELEGRAM_USER_SESSION")

@@ -5,7 +5,7 @@ import sys
 def main():
     session_file = "session.json"
     if not os.path.exists(session_file):
-        print(f"❌ Error: {session_file} not found in this directory.")
+        print(f"Error: {session_file} not found in this directory.")
         print("Please run the bot once locally or verify your session.json exists.")
         return
 
@@ -28,7 +28,7 @@ def main():
         print(f"\n{current_ua}\n")
         
         print("------------------------------")
-        print("⚠️  KEEP THESE SECRET!")
+        print("KEEP THESE SECRET!")
         print("If 'Not found' appears for User-Agent, please run the bot locally once to generate a fresh session.")
         
     except Exception as e:
