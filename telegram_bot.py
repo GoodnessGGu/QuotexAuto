@@ -357,7 +357,7 @@ async def resilient_buy(amount, asset, direction, duration):
         logger.warning(f"Buy failed via WebSocket for {asset}: {buy_info}. Checking history...")
     except Exception as e:
         original_error = str(e)
-        logger.error(f"Exception during buy for {asset}: {e}. checking history...")
+        logger.exception(f"Exception during buy for {asset}: {e}. checking history...")
     
     # Connection error or timeout - check history
     await asyncio.sleep(3) # Give it a bit more time

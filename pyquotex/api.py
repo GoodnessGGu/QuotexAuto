@@ -400,16 +400,23 @@ class QuotexAPI(object):
         import asyncio
         loop = asyncio.get_event_loop()
         user_settings = await loop.run_in_executor(None, self.settings.get_settings)
-        self.profile.nick_name = user_settings.get("data")["nickname"]
-        self.profile.profile_id = user_settings.get("data")["id"]
-        self.profile.demo_balance = float(user_settings.get("data").get("demoBalance", 0))
-        self.profile.live_balance = float(user_settings.get("data").get("liveBalance", 0))
-        self.profile.avatar = user_settings.get("data")["avatar"]
-        self.profile.currency_code = user_settings.get("data")["currencyCode"]
-        self.profile.country = user_settings.get("data")["country"]
-        self.profile.country_name = user_settings.get("data")["countryName"]
-        self.profile.currency_symbol = user_settings.get("data")["currencySymbol"]
-        self.profile.offset = user_settings.get("data").get("timeOffset")
+        
+        # Safety check: prevent 'NoneType' object is not subscriptable if data is missing
+        data = user_settings.get("data")
+        if not data:
+            logger.error("Failed to fetch profile data from Quotex server (empty 'data' field).")
+            return self.profile
+
+        self.profile.nick_name = data.get("nickname", "Unknown")
+        self.profile.profile_id = data.get("id")
+        self.profile.demo_balance = float(data.get("demoBalance", 0))
+        self.profile.live_balance = float(data.get("liveBalance", 0))
+        self.profile.avatar = data.get("avatar")
+        self.profile.currency_code = data.get("currencyCode")
+        self.profile.country = data.get("country")
+        self.profile.country_name = data.get("countryName")
+        self.profile.currency_symbol = data.get("currencySymbol")
+        self.profile.offset = data.get("timeOffset", 0)
         return self.profile
 
     async def get_trader_history(self, account_type, page_number):
