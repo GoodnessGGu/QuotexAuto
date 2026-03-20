@@ -11,6 +11,7 @@ import pytz
 from telethon import TelegramClient, events, Button
 from telethon.sessions import StringSession
 from pyquotex.stable_api import Quotex
+from google_sheets import log_trade_execution
 
 import config
 import settings
@@ -174,8 +175,17 @@ pending_signals = {} # sig_key -> {"cancelled": bool, "msg_id": int}
 def get_admin_id():
     return int(config.ADMIN_ID) if config.ADMIN_ID else None
 
-async def init_quotex():
+async def init_quotex(force=False):
     global quotex_client
+    
+    # If forced, we reset everything
+    if force:
+        logger.warning("Forced Quotex re-initialization triggered.")
+        if quotex_client:
+            try: await quotex_client.close()
+            except: pass
+        quotex_client = None
+
     if not quotex_client:
         session_file = DATA_DIR / "session.json"
         
@@ -237,6 +247,33 @@ async def init_quotex():
         else:
             print(f"{CLR['RED']}{CLR['BOLD']}Quotex Connection Failed: {msg}{CLR['END']}")
             logger.error(f"Quotex connection failed: {msg}")
+
+async def resilient_ensure_connected():
+    """Verify session is alive (via balance check) and re-init if needed. Returns True if OK."""
+    if not quotex_client:
+        await init_quotex()
+        if not quotex_client: return False
+
+    # Check connection health first
+    if not await quotex_client.check_connect():
+        logger.warning("Connection lost. Reconnecting...")
+        await quotex_client.connect()
+
+    # Verify session integrity via balance fetch
+    try:
+        # poll for balance with 5s timeout
+        for _ in range(5):
+            if quotex_client.api.account_balance:
+                return True
+            await asyncio.sleep(1)
+        
+        # If no balance after 5s, session might be stale - trigger forced re-init
+        logger.error("Session verification failed (No Balance). Forcing re-login...")
+        await init_quotex(force=True)
+        return quotex_client is not None and quotex_client.api.account_balance is not None
+    except Exception as e:
+        logger.error(f"Error during session verification: {e}")
+        return False
 
 
 # --- LOGIC UTILS ---
@@ -335,8 +372,10 @@ async def check_result(asset, direction, duration, buy_info, stake):
 
 async def resilient_buy(amount, asset, direction, duration):
     """Attempt to buy, but check history if connection fails. Returns (status, buy_info)."""
-    
-    # Reset PyQuotex internal error state before attempting to buy. 
+    # Quick connectivity check before buying
+    if not await resilient_ensure_connected():
+        return False, "Failed to ensure Quotex connection"
+
     from pyquotex import global_value
     global_value.check_websocket_if_error = False
     global_value.websocket_error_reason = None
@@ -511,9 +550,10 @@ async def execute_martingale_trade(signal, silent=False):
         return
 
     print(f"{CLR['CYAN']}Warm-up: Preparing connection for {asset}...{CLR['END']}")
-    await init_quotex()
-    if not await quotex_client.check_connect():
-        await quotex_client.connect()
+    if not await resilient_ensure_connected():
+        print(f"{CLR['RED']}Failed to establish stable Quotex session for {asset}.{CLR['END']}")
+        pending_signals.pop(sig_key, None)
+        return
     
     if not state["is_running"]:
         logger.info(f"Bot stopped during warm-up. Trade cancelled.")
@@ -682,7 +722,6 @@ async def execute_martingale_trade(signal, silent=False):
         
         # Log to Google Sheets
         try:
-            from google_sheets import log_trade_execution
             await log_trade_execution({
                 "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                 "asset": asset,
