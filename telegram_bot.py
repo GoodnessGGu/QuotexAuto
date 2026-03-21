@@ -1233,9 +1233,13 @@ async def user_handler(event):
     if not state["is_running"]:
         return
         
+    logger.info(f"Incoming message from chat_id: {event.chat_id}")
+    
     if event.chat_id not in state["enabled_channels"]:
+        # Log occasionally if many messages come from wrong chats
         return
     
+    logger.info(f"Processing message from enabled channel: {event.chat_id}")
     await process_text_signals(event.raw_text, event)
 
 async def process_text_signals(text, event, is_dm=False):
@@ -1287,6 +1291,7 @@ async def process_text_signals(text, event, is_dm=False):
             detected_signals.append(sig)
 
     if not detected_signals:
+        logger.info(f"No signals detected in text from {event.chat_id}.")
         if is_dm:
             await event.reply("❌ No valid signals found in your message.")
         return
@@ -1296,11 +1301,18 @@ async def process_text_signals(text, event, is_dm=False):
     seen_keys = set()
     for sig in detected_signals:
         sig_key = f"{sig['asset']}_{sig['time']}_{sig['direction']}"
-        if sig_key not in seen_keys and sig_key not in processed_signals:
-            unique_signals.append(sig)
-            seen_keys.add(sig_key)
+        if sig_key in seen_keys:
+            continue
+        if sig_key in processed_signals:
+            logger.info(f"Signal already processed: {sig_key}")
+            continue
+            
+        unique_signals.append(sig)
+        seen_keys.add(sig_key)
+        processed_signals.add(sig_key)
 
     if not unique_signals:
+        logger.info(f"All signals in message from {event.chat_id} were duplicates.")
         if is_dm:
             await event.reply("⚠️ All signals in this message were already processed.")
         return
