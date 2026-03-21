@@ -564,22 +564,34 @@ async def execute_martingale_trade(signal, silent=False):
     # Check if the asset is open; if not, switch to OTC variant immediately
     resolved_asset, asset_open_info = await quotex_client.get_available_asset(asset, force_open=True)
     
-    # Guard: skip if the asset doesn't exist on Quotex at all (neither regular nor OTC)
+    # Guard: skip if asset doesn't exist on Quotex at all (neither regular nor OTC)
     if not asset_open_info or asset_open_info[0] is None:
-        logger.warning(f"Asset {asset} (resolved: {resolved_asset}) not found in Quotex instruments. Skipping trade.")
-        print(f"{CLR['YELLOW']}\u26d4 {asset} not found on Quotex. Trade skipped.{CLR['END']}")
-        if admin_id:
-            try:
-                await bot_client.send_message(
-                    admin_id,
-                    f"\u26d4 **Trade Skipped**\n`{asset}` is **not available** on Quotex (not in instruments list)."
-                )
-            except: pass
-        if notify_msg:
-            try: await notify_msg.edit(f"\u26d4 **Trade Skipped**\n`{asset}` not found on Quotex.", buttons=None)
-            except: pass
-        pending_signals.pop(sig_key, None)
-        return
+        # Explicitly try the _otc variant before giving up
+        otc_asset = f"{asset}_otc" if not asset.endswith("_otc") else asset
+        if otc_asset != asset:
+            logger.warning(f"{asset} not found. Retrying with OTC variant: {otc_asset}")
+            print(f"{CLR['YELLOW']}\u26a0\ufe0f {asset} not found. Trying OTC: {otc_asset}...{CLR['END']}")
+            resolved_asset, asset_open_info = await quotex_client.get_available_asset(otc_asset, force_open=True)
+
+        # If still not found after OTC attempt, skip the trade
+        if not asset_open_info or asset_open_info[0] is None:
+            logger.warning(f"Asset {asset} (and OTC variant) not found in instruments. Skipping.")
+            print(f"{CLR['YELLOW']}\u26d4 {asset} not found on Quotex (regular or OTC). Skipped.{CLR['END']}")
+            if admin_id:
+                try:
+                    await bot_client.send_message(
+                        admin_id,
+                        f"\u26d4 **Trade Skipped**\n`{asset}` not available on Quotex (checked regular + OTC)."
+                    )
+                except: pass
+            if notify_msg:
+                try: await notify_msg.edit(f"\u26d4 **Trade Skipped**\n`{asset}` not found (regular or OTC).", buttons=None)
+                except: pass
+            pending_signals.pop(sig_key, None)
+            return
+        # OTC variant worked - use it
+        resolved_asset = otc_asset
+
 
     if resolved_asset != asset:
         print(f"{CLR['YELLOW']}\u26a0\ufe0f {asset} is closed. Switching to {resolved_asset}{CLR['END']}")
