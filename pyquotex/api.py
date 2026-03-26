@@ -376,14 +376,20 @@ class QuotexAPI(object):
         )
         self.browser.headers["Referer"] = headers.get('referer')
         self.browser.headers["Upgrade-Insecure-Requests"] = "1"
-        self.browser.headers["Sec-Ch-Ua"] = '"Not_A Brand";v="8", "Chromium";v="120", "Google Chrome";v="120"'
-        self.browser.headers["Sec-Ch-Ua-Mobile"] = "?0"
-        self.browser.headers["Sec-Ch-Ua-Platform"] = '"Linux"'
-        self.browser.headers["Sec-Fetch-Site"] = "same-origin"
-        self.browser.headers["Sec-Fetch-User"] = "?1"
-        self.browser.headers["Sec-Fetch-Dest"] = "document"
-        self.browser.headers["Sec-Fetch-Mode"] = "navigate"
         self.browser.headers["Dnt"] = "1"
+        
+        # Only add Sec-Ch-Ua headers if context looks like Chromium
+        # Firefox (rv: in UA) usually doesn't send these and it's a bot fingerprint
+        if "Firefox" not in user_agent and "rv:" not in user_agent:
+            self.browser.headers["Sec-Ch-Ua"] = '"Not_A Brand";v="8", "Chromium";v="120", "Google Chrome";v="120"'
+            self.browser.headers["Sec-Ch-Ua-Mobile"] = "?0"
+            self.browser.headers["Sec-Ch-Ua-Platform"] = '"Linux"'
+        else:
+            # Remove them if they were previously set (browser.headers is persistent)
+            self.browser.headers.pop("Sec-Ch-Ua", None)
+            self.browser.headers.pop("Sec-Ch-Ua-Mobile", None)
+            self.browser.headers.pop("Sec-Ch-Ua-Platform", None)
+
         response = self.browser.send_request(
             method=method,
             url=url,
@@ -392,7 +398,10 @@ class QuotexAPI(object):
         )
         try:
             response.raise_for_status()
-        except requests.exceptions.HTTPError:
+        except requests.exceptions.HTTPError as e:
+            logger.error(f"HTTP Error {response.status_code} for {url}: {e}")
+            if response.status_code == 403:
+                logger.error("403 Forbidden: Possible Cloudflare block or expired session.")
             return None
         return response
 

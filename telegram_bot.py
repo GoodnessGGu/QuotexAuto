@@ -1,4 +1,13 @@
 import asyncio
+import signal
+import sys
+import codecs
+
+# Force UTF-8 for console output on Windows
+if sys.platform == 'win32':
+    sys.stdout.reconfigure(encoding='utf-8')
+    sys.stderr.reconfigure(encoding='utf-8')
+
 import json
 import logging
 import os
@@ -77,15 +86,24 @@ CLR = {
     "BOLD": "\033[1m",
 }
 
-def print_signal_summary(channel, asset, time_str, direction):
-    icon = CLR['GREEN'] + "CALL" if direction == "call" else CLR['RED'] + "PUT"
-    print(f"\n{CLR['HEADER']}--- SIGNAL DETECTED ---{CLR['END']}")
-    print(f"{CLR['BOLD']}NEW SIGNAL DETECTED{CLR['END']}")
-    print(f"{CLR['BLUE']}Source:    {CLR['END']}{channel}")
-    print(f"{CLR['BLUE']}Asset:     {CLR['END']}{asset}")
-    print(f"{CLR['BLUE']}Time:      {CLR['END']}{time_str} (UTC-3)")
-    print(f"{CLR['BLUE']}Direction: {CLR['END']}{icon}")
-    print(f"{CLR['CYAN']}{'='*40}{CLR['END']}\n")
+def print_signal_summary(channel, asset, time, direction):
+    """Prints a formatted summary of the detected signal."""
+    try:
+        icon = CLR['GREEN'] + "CALL" if direction == "call" else CLR['RED'] + "PUT"
+        text = f"\n{CLR['HEADER']}--- SIGNAL DETECTED ---{CLR['END']}\n" \
+               f"{CLR['BOLD']}NEW SIGNAL DETECTED{CLR['END']}\n" \
+               f"{CLR['BLUE']}Source:    {CLR['END']}{channel}\n" \
+               f"{CLR['BLUE']}Asset:     {CLR['END']}{asset}\n" \
+               f"{CLR['BLUE']}Time:      {CLR['END']}{time} (UTC-3)\n" \
+               f"{CLR['BLUE']}Direction: {CLR['END']}{icon}\n" \
+               f"{CLR['CYAN']}{'='*40}{CLR['END']}\n"
+        print(text)
+    except UnicodeEncodeError:
+        # Fallback for environments that still struggle with UTF-8
+        print(f"Source:    {channel.encode('ascii', 'ignore').decode()}\n"
+              f"Asset:     {asset}\n"
+              f"Time:      {time}\n"
+              f"Direction: {direction}")
 
 def format_seconds(seconds):
     hours, rem = divmod(int(seconds), 3600)
@@ -149,7 +167,7 @@ START_TIME = datetime.now()
 SIGNAL_PATTERNS = {
     "list_signals": re.compile(r"(?P<time>\d{2}:\d{2});(?P<asset>[A-Z]{3,8}(?:-OTC)?);(?P<direction>UP|DOWN|PUT|CALL|BUY|SELL);(?P<duration>\d+)", re.IGNORECASE),
     "magic_trader": re.compile(r"(?P<asset>[A-Z]{3,5}/[A-Z]{3,5})\s*;\s*(?P<time>\d{2}:\d{2})\s*;\s*(?P<direction>PUT|CALL|BUY|SELL|UP|DOWN)", re.IGNORECASE),
-    "dream_signals": re.compile(r"(?P<asset>[A-Z]{3,5}/[A-Z]{3,5})\s*(?P<otc>\(OTC\))?\s*(?P<time>\d{1,2}:\d{2})\s*(?P<direction>UP|DOWN|PUT|CALL|BUY|SELL)", re.IGNORECASE),
+    "dream_signals": re.compile(r"(?P<asset>[A-Z]{3,5}/?[A-Z]{3,5})\s*(?P<otc>\(OTC\))?\s*(?P<time>\d{1,2}:\d{2})\s*(?P<direction>UP|DOWN|PUT|CALL|BUY|SELL)", re.IGNORECASE),
     "elite_trader": re.compile(r"Asset:\s*(?P<asset>[A-Z]{3,5}/[A-Z]{3,5})\s*(?P<otc>\(OTC\))?[\s\S]*Direction:.*?(?P<direction>BUY|SELL|UP|DOWN|CALL|PUT)[\s\S]*Entry:\s*(?P<time>\d{2}:\d{2})", re.IGNORECASE),
     "bell_signal": re.compile(r"Trade:\s*(?P<asset>[A-Z\s/]+)\s*(?P<otc>\(OTC\))?[\s\S]*Timer:\s*(?P<duration>\d+)\s*minute[s]?[\s\S]*Entry:\s*(?P<time>\d{1,2}:\d{2}\s*(?:AM|PM))[\s\S]*Direction:\s*(?P<direction>BUY|SELL|UP|DOWN|CALL|PUT)", re.IGNORECASE),
     "albuquerque_v3": re.compile(r"(?P<asset>[A-Z]{3,8}(?:-OTC)?)\s+(?P<time>\d{1,2}:\d{2}):(?P<direction>UP|DOWN|PUT|CALL|BUY|SELL)", re.IGNORECASE),
@@ -415,17 +433,36 @@ async def resilient_buy(amount, asset, direction, duration):
         logger.exception(f"Exception during buy for {asset}: {e}. checking history...")
     
     # Connection error or timeout - check history
-    await asyncio.sleep(3) # Give it a bit more time
+    # 1st attempt
+    await asyncio.sleep(5)
+    try:
+        matched_trade = await _find_trade_in_history(asset, amount, direction)
+        if matched_trade:
+            return True, matched_trade
+        
+        # 2nd attempt after longer wait (sometimes Quotex is slow)
+        logger.info("Trade not found in 1st history check. Waiting 10s for 2nd check...")
+        await asyncio.sleep(10)
+        matched_trade = await _find_trade_in_history(asset, amount, direction)
+        if matched_trade:
+            return True, matched_trade
+            
+    except Exception as e:
+        logger.error(f"Failed to fetch history for resilience: {e}")
+
+    return False, f"{original_error}/Trade not found in history"
+
+async def _find_trade_in_history(asset, amount, direction):
+    """Helper to find a matching trade in the recent history."""
     try:
         history = await quotex_client.get_history()
         if not history:
-            logger.debug("History is empty. No trade found.")
+            logger.debug("History is empty (or HTTP error).")
+            return None
         
-        # Look for a trade matching this asset, amount, and direction opened very recently
         now_ts = int(time.time())
         target_asset = asset.upper().replace("-OTC", "").replace("_OTC", "").replace("/", "").strip()
         
-        logger.debug(f"Checking history for {target_asset} around {now_ts}")
         for trade in history:
             t_asset_full = trade.get('symbol', '').upper()
             t_asset = t_asset_full.upper().replace("-OTC", "").replace("_OTC", "").replace("/", "").strip()
@@ -441,23 +478,21 @@ async def resilient_buy(amount, asset, direction, duration):
             time_diff = abs(now_ts - t_time)
             amount_diff = abs(t_amount - amount)
 
-            # Match criteria: Same asset, same amount, same direction, within last 60 seconds
+            # Match criteria: Same asset, same amount, same direction, within last 3 minutes (leeway)
             if (t_asset == target_asset and 
                 amount_diff < 0.01 and 
                 t_dir == direction and 
-                time_diff < 60): # More strict: 1 minute
+                time_diff < 180): 
                 
                 logger.info(f"Matched 'lost' trade in history: {trade.get('ticket')} (Time diff: {time_diff}s)")
-                return True, {'id': trade.get('ticket'), 'amount': t_amount}
+                return {'id': trade.get('ticket'), 'amount': t_amount}
             
             # Log near misses for debugging
             if t_asset == target_asset and time_diff < 600:
                 logger.debug(f"Near miss in history: {t_asset} {t_dir} ${t_amount} (diffs: time={time_diff}s, amt={amount_diff})")
-    except Exception as e:
-        logger.error(f"Failed to fetch history for resilience: {e}")
-
-
-    return False, f"{original_error}/Trade not found in history"
+    except:
+        pass
+    return None
 
 async def resilient_check_result(asset, direction, duration, buy_info, stake):
     """Check result, but fallback to history if WebSocket check fails."""
@@ -570,13 +605,19 @@ async def execute_martingale_trade(signal, silent=False):
         otc_asset = f"{asset}_otc" if not asset.endswith("_otc") else asset
         if otc_asset != asset:
             logger.warning(f"{asset} not found. Retrying with OTC variant: {otc_asset}")
-            print(f"{CLR['YELLOW']}\u26a0\ufe0f {asset} not found. Trying OTC: {otc_asset}...{CLR['END']}")
+            try:
+                print(f"{CLR['YELLOW']}\u26a0\ufe0f {asset} not found. Trying OTC: {otc_asset}...{CLR['END']}")
+            except UnicodeEncodeError:
+                print(f"WARNING: {asset} not found. Trying OTC: {otc_asset}...")
             resolved_asset, asset_open_info = await quotex_client.get_available_asset(otc_asset, force_open=True)
 
         # If still not found after OTC attempt, skip the trade
         if not asset_open_info or asset_open_info[0] is None:
             logger.warning(f"Asset {asset} (and OTC variant) not found in instruments. Skipping.")
-            print(f"{CLR['YELLOW']}\u26d4 {asset} not found on Quotex (regular or OTC). Skipped.{CLR['END']}")
+            try:
+                print(f"{CLR['YELLOW']}\u26d4 {asset} not found on Quotex (regular or OTC). Skipped.{CLR['END']}")
+            except UnicodeEncodeError:
+                print(f"SKIP: {asset} not found on Quotex (regular or OTC).")
             if admin_id:
                 try:
                     await bot_client.send_message(
@@ -594,7 +635,10 @@ async def execute_martingale_trade(signal, silent=False):
 
 
     if resolved_asset != asset:
-        print(f"{CLR['YELLOW']}\u26a0\ufe0f {asset} is closed. Switching to {resolved_asset}{CLR['END']}")
+        try:
+            print(f"{CLR['YELLOW']}\u26a0\ufe0f {asset} is closed. Switching to {resolved_asset}{CLR['END']}")
+        except UnicodeEncodeError:
+            print(f"SWITCH: {asset} is closed. Switching to {resolved_asset}")
         logger.info(f"Asset switch during warmup: {asset} -> {resolved_asset}")
         if admin_id:
             try:
@@ -1230,10 +1274,11 @@ async def handle_history(event):
 
 @user_client.on(events.NewMessage)
 async def user_handler(event):
-    if not state["is_running"]:
-        return
-        
     logger.info(f"Incoming message from chat_id: {event.chat_id}")
+    
+    if not state["is_running"]:
+        logger.debug(f"Bot is stopped. Ignoring message from {event.chat_id}")
+        return
     
     if event.chat_id not in state["enabled_channels"]:
         # Log occasionally if many messages come from wrong chats
@@ -1246,7 +1291,9 @@ async def process_text_signals(text, event, is_dm=False):
     detected_signals = []
     
     for name, pattern in SIGNAL_PATTERNS.items():
+        logger.debug(f"Testing pattern '{name}' on text...")
         for match in pattern.finditer(text):
+            logger.info(f"Pattern '{name}' MATCHED!")
             data = match.groupdict()
             direction_raw = data['direction'].upper()
             direction = DIRECTION_MAP.get(direction_raw, "call")
