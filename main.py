@@ -197,9 +197,9 @@ async def execute_martingale_trade(signal):
     while current_martingale_step <= max_steps:
         print(f"Executing Trade | Step: {current_martingale_step} | Asset: {asset} | Dir: {direction} | Amt: {amount}")
         
-        # Ensure connection
-        if not await quotex_client.check_connect():
-             await quotex_client.connect()
+        # Ensure connection is being handled by the watchdog
+        # Avoid manual await quotex_client.connect() here to prevent conflicts
+        # unless it's a critical synchronization point.
         
         status, buy_info = await quotex_client.buy(amount, asset, direction, duration)
         
@@ -241,6 +241,29 @@ async def execute_martingale_trade(signal):
             if current_martingale_step > max_steps:
                 print("Max Martingale steps reached. Stopping.")
     
+
+async def connection_watchdog():
+    """
+    Background task to ensure Quotex remains connected.
+    """
+    global quotex_client
+    print("Starting Connection Watchdog...")
+    while True:
+        try:
+            is_connected = await quotex_client.check_connect()
+            if not is_connected:
+                print("⚠️ Watchdog: Quotex disconnected. Attempting safe reconnection...")
+                success, msg = await quotex_client.connect()
+                if success:
+                    print(f"✅ Watchdog: Reconnected successfully: {msg}")
+                else:
+                    print(f"❌ Watchdog: Reconnection failed: {msg}")
+            
+            # Check every 20 seconds
+            await asyncio.sleep(20)
+        except Exception as e:
+            print(f"Error in Connection Watchdog: {e}")
+            await asyncio.sleep(5)
 
 async def main():
     global quotex_client, telegram_client
@@ -312,6 +335,10 @@ async def main():
 
     await telegram_client.start()
     print(f"Telegram Listener Started. Watching for Channel ID: {config.CHANNEL_ID} (and variants)")
+    
+    # 3. Start Watchdog
+    asyncio.create_task(connection_watchdog())
+    
     print("Waiting for signals...")
     
     # Run forever

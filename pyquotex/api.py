@@ -487,11 +487,20 @@ class QuotexAPI(object):
         self.is_logged = True
 
     async def start_websocket(self):
+        if self.websocket_alive():
+            logger.debug("Websocket thread already running. Skipping start.")
+            if global_value.check_websocket_if_connect == 1:
+                return True, "Websocket already connected"
+        
         global_value.check_websocket_if_connect = None
         global_value.check_websocket_if_error = False
         global_value.websocket_error_reason = None
+        global_value.check_rejected_connection = 0
+        global_value.check_accepted_connection = 0
+        
         if not global_value.SSID:
             await self.authenticate()
+        
         self.websocket_client = WebsocketClient(self)
         payload = {
             "suppress_origin": True,    # CloudFlare handshake status 403 forbidden fix
@@ -510,12 +519,16 @@ class QuotexAPI(object):
         }
         if platform.system() == "Linux":
             payload["sslopt"]["ssl_version"] = ssl.PROTOCOL_TLS
+            
         self.websocket_thread = threading.Thread(
             target=self.websocket.run_forever,
             kwargs=payload
         )
         self.websocket_thread.daemon = True
         self.websocket_thread.start()
+        
+        start_wait_time = time.time()
+        timeout = 20
         while True:
             if global_value.check_websocket_if_error:
                 return False, global_value.websocket_error_reason
@@ -529,6 +542,10 @@ class QuotexAPI(object):
                 global_value.SSID = None
                 logger.debug("Websocket Token Rejected.")
                 return True, "Websocket Token Rejected."
+            
+            if time.time() - start_wait_time > timeout:
+                return False, "Websocket connection timeout"
+            await asyncio.sleep(0.5)
 
     def send_ssid(self, timeout=10):
         self.wss_message = None
@@ -550,9 +567,9 @@ class QuotexAPI(object):
         self.account_type = is_demo
         global_value.ssl_Mutual_exclusion = False
         global_value.ssl_Mutual_exclusion_write = False
-        if global_value.check_websocket_if_connect:
-            logger.info("Closing websocket connection...")
-            await self.close()
+        # If already connected, don't restart unless necessary
+        if self.websocket_alive() and global_value.check_websocket_if_connect == 1:
+            return True, "Already connected"
 
         check_websocket, websocket_reason = await self.start_websocket()
 
@@ -574,10 +591,19 @@ class QuotexAPI(object):
 
     async def close(self):
         if self.websocket_client:
-            self.websocket.close()
+            try:
+                self.websocket.close()
+            except:
+                pass
             await asyncio.sleep(1)
-            self.websocket_thread.join()
+            if self.websocket_thread and self.websocket_thread.is_alive():
+                # Note: run_forever doesn't always exit immediately on close()
+                # but we've done our best.
+                pass
+        
+        global_value.check_websocket_if_connect = 0
+        global_value.check_accepted_connection = 0
         return True
 
     def websocket_alive(self):
-        return self.websocket_thread.is_alive()
+        return self.websocket_thread is not None and self.websocket_thread.is_alive()

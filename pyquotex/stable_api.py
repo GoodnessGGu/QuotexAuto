@@ -76,6 +76,7 @@ class Quotex:
         self.session_data = session
         if not email or not password:
             self.email, self.password = credentials()
+        self._connect_lock = asyncio.Lock()
 
     @property
     def websocket(self):
@@ -85,11 +86,12 @@ class Quotex:
         return self.websocket_client.wss
 
     @staticmethod
-    async def check_connect():
-        await asyncio.sleep(2)
-        if global_value.check_accepted_connection == 1:
-            return True
-
+    async def check_connect(timeout=5):
+        start_time = time.time()
+        while time.time() - start_time < timeout:
+            if global_value.check_accepted_connection == 1:
+                return True
+            await asyncio.sleep(0.5)
         return False
 
     def set_session(self, user_agent: str, cookies: str = None, ssid: str = None):
@@ -215,31 +217,33 @@ class Quotex:
         return new_candles
 
     async def connect(self):
-        self.api = QuotexAPI(
-            "qxbroker.com",
-            self.email,
-            self.password,
-            self.lang,
-            resource_path=self.resource_path,
-            user_data_dir=self.user_data_dir
-        )
-        await self.close()
-        self.api.trace_ws = self.debug_ws_enable
-        self.api.session_data = self.session_data
-        self.api.current_asset = self.asset_default
-        self.api.current_period = self.period_default
-        global_value.SSID = self.session_data.get("token")
+        async with self._connect_lock:
+            self.api = QuotexAPI(
+                "qxbroker.com",
+                self.email,
+                self.password,
+                self.lang,
+                resource_path=self.resource_path,
+                user_data_dir=self.user_data_dir
+            )
+            # await self.close()  <-- Self-closing inside connect with lock is risky if not handled carefully. 
+            # Better to let the caller/watchdog handle the state.
+            self.api.trace_ws = self.debug_ws_enable
+            self.api.session_data = self.session_data
+            self.api.current_asset = self.asset_default
+            self.api.current_period = self.period_default
+            global_value.SSID = self.session_data.get("token")
 
-        if not self.session_data.get("token"):
-            await self.api.authenticate()
+            if not self.session_data.get("token"):
+                await self.api.authenticate()
 
-        check, reason = await self.api.connect(self.account_is_demo)
+            check, reason = await self.api.connect(self.account_is_demo)
 
-        if not await self.check_connect():
-            logger.debug("Reconnecting on websocket")
-            return await self.connect()
+            if not await self.check_connect(timeout=20):
+                logger.debug("Failed to connect to websocket. Watchdog will retry.")
+                return False, "Connection failed"
 
-        return check, reason
+            return check, reason
 
     async def reconnect(self):
         await self.api.authenticate()
