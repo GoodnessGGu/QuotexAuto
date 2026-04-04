@@ -19,6 +19,7 @@ from pathlib import Path
 import pytz
 from telethon import TelegramClient, events, Button
 from telethon.sessions import StringSession
+from telethon.errors import FloodWaitError
 from pyquotex.stable_api import Quotex
 from google_sheets import log_trade_execution
 
@@ -153,10 +154,15 @@ user_client = TelegramClient(
     config.API_ID, config.API_HASH
 )
 
-# Bot clients authenticated via BOT_TOKEN do not need persistent sessions.
-# Using MemorySession prevents AuthKeyDuplicatedError completely, ensuring Railway stability.
+# Bot clients authenticated via BOT_TOKEN can benefit from persistent sessions to avoid re-auth limits.
+bot_sess = config.TELEGRAM_BOT_SESSION
+if bot_sess:
+    bot_sess = bot_sess.strip().strip('"').strip("'")
+else:
+    bot_sess = MemorySession() # Default to memory if not provided
+
 bot_client = TelegramClient(
-    MemorySession(), 
+    StringSession(bot_sess) if config.TELEGRAM_BOT_SESSION else bot_sess,
     config.API_ID, config.API_HASH
 )
 quotex_client = None
@@ -1420,8 +1426,32 @@ async def process_text_signals(text, event, is_dm=False):
 
 async def main():
     logger.info("Starting Clients...")
-    await user_client.start()
-    await bot_client.start(bot_token=config.BOT_TOKEN)
+    
+    # Start User Client with FloodWait Handling
+    while True:
+        try:
+            await user_client.start()
+            logger.info("User Client started successfully.")
+            break
+        except FloodWaitError as e:
+            logger.error(f"Telegram API Flood Limit Hit for User Client. Waiting {e.seconds} seconds...")
+            await asyncio.sleep(e.seconds + 1)
+        except Exception as e:
+            logger.error(f"Error starting User Client: {e}")
+            break
+
+    # Start Bot Client with FloodWait Handling
+    while True:
+        try:
+            await bot_client.start(bot_token=config.BOT_TOKEN)
+            logger.info("Bot Client started successfully.")
+            break
+        except FloodWaitError as e:
+            logger.error(f"Telegram API Flood Limit Hit for Bot Token. Waiting {e.seconds} seconds...")
+            await asyncio.sleep(e.seconds + 1)
+        except Exception as e:
+            logger.error(f"Error starting Bot Client: {e}")
+            break
     
     me = await bot_client.get_me()
     print(f"\n{CLR['HEADER']}{'='*50}{CLR['END']}")
