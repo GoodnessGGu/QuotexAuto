@@ -33,6 +33,11 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
+# Suppress noisy third-party loggers
+logging.getLogger('websocket').setLevel(logging.WARNING)        # Hides "Sending ping" spam
+logging.getLogger('telethon').setLevel(logging.WARNING)         # Hides internal update/diff messages
+logging.getLogger('urllib3').setLevel(logging.WARNING)          # Hides HTTP retry noise
+
 # State persistence
 DATA_DIR = Path(os.getenv("DATA_DIR", "."))
 STATE_FILE = DATA_DIR / "bot_state.json"
@@ -1060,7 +1065,15 @@ async def callback_handler(event):
             logger.error(f"Error in callback: {e}")
 
 async def handle_balance(event):
-    await init_quotex()
+    # Use resilient check to reconnect if needed before fetching balance
+    connected = await resilient_ensure_connected()
+    if not connected:
+        if hasattr(event, 'answer'):
+            await event.answer("⚠️ Quotex is disconnected. Reconnecting failed.", alert=True)
+        else:
+            await event.reply("⚠️ Quotex is disconnected and could not be reconnected. Try again in a moment.")
+        return
+    
     if not quotex_client:
         if hasattr(event, 'answer'):
             await event.answer("Quotex not connected.", alert=True)
@@ -1280,17 +1293,14 @@ async def handle_history(event):
 
 @user_client.on(events.NewMessage)
 async def user_handler(event):
-    logger.info(f"Incoming message from chat_id: {event.chat_id}")
-    
     if not state["is_running"]:
-        logger.debug(f"Bot is stopped. Ignoring message from {event.chat_id}")
         return
     
     if event.chat_id not in state["enabled_channels"]:
-        # Log occasionally if many messages come from wrong chats
         return
     
-    logger.info(f"Processing message from enabled channel: {event.chat_id}")
+    channel_label = channel_names.get(event.chat_id, str(event.chat_id))
+    logger.info(f"[Signal Scan] Message from: {channel_label}")
     await process_text_signals(event.raw_text, event)
 
 async def process_text_signals(text, event, is_dm=False):
@@ -1422,6 +1432,42 @@ async def process_text_signals(text, event, is_dm=False):
         # Schedule with silent=is_batch
         asyncio.create_task(execute_martingale_trade(sig, silent=is_batch))
 
+# --- WATCHDOG ---
+
+async def quotex_watchdog():
+    """Background task that checks Quotex WebSocket health every 60s and reconnects if needed."""
+    await asyncio.sleep(60)  # Initial delay so startup completes first
+    while True:
+        try:
+            if quotex_client:
+                is_alive = await quotex_client.check_connect()
+                if is_alive:
+                    logger.info("[Watchdog] Quotex connection healthy.")
+                else:
+                    logger.warning("[Watchdog] Quotex connection lost. Attempting reconnect...")
+                    ok = await resilient_ensure_connected()
+                    if ok:
+                        logger.info("[Watchdog] Quotex reconnected successfully.")
+                        # Notify admin
+                        admin_id = get_admin_id()
+                        if admin_id:
+                            try:
+                                await bot_client.send_message(
+                                    admin_id,
+                                    "♻️ **Quotex Reconnected**\n\nThe WebSocket connection was lost and has been automatically restored."
+                                )
+                            except Exception:
+                                pass
+                    else:
+                        logger.error("[Watchdog] Quotex reconnect FAILED. Will retry in 60s.")
+            else:
+                logger.warning("[Watchdog] quotex_client is None. Attempting init...")
+                await init_quotex()
+        except Exception as e:
+            logger.error(f"[Watchdog] Unexpected error: {e}")
+        
+        await asyncio.sleep(60)
+
 # --- MAIN ---
 
 async def main():
@@ -1470,6 +1516,7 @@ async def main():
             channel_names[int(str(dialog.id).replace("-100", ""))] = dialog.name
     
     await init_quotex()
+    asyncio.create_task(quotex_watchdog())  # Start background connection watchdog
     
     # Notify Admin if ADMIN_ID is set
     if config.ADMIN_ID:
