@@ -500,6 +500,11 @@ class QuotexAPI(object):
         global_value.check_rejected_connection = 0
         global_value.check_accepted_connection = 0
         
+        # Reset health state
+        self.last_message_time = time.time()
+        self.last_pong_time = time.time()
+        self.account_balance = None
+        
         if not global_value.SSID:
             await self.authenticate()
         
@@ -605,6 +610,7 @@ class QuotexAPI(object):
         
         global_value.check_websocket_if_connect = 0
         global_value.check_accepted_connection = 0
+        self.account_balance = None
         return True
 
     def websocket_alive(self):

@@ -277,41 +277,57 @@ async def init_quotex(force=False):
             print(f"{CLR['RED']}{CLR['BOLD']}Quotex Connection Failed: {msg}{CLR['END']}")
             logger.error(f"Quotex connection failed: {msg}")
 
-async def resilient_ensure_connected():
+async def resilient_ensure_connected(force=False):
     """Verify session is alive (via balance check) and re-init if needed. Returns True if OK."""
+    global quotex_client
     if not quotex_client:
         await init_quotex()
         if not quotex_client: return False
 
-    # Soft check: if we got a message in the last 20s, assume we are good
     now = time.time()
     last_msg = quotex_client.api.last_message_time or 0
-    if now - last_msg < 20 and await quotex_client.check_connect():
+    idle_time = now - last_msg
+
+    # If forced or extremely stale, perform a full re-init
+    if force or idle_time > 60:
+        logger.warning(f"Forced Quotex re-initialization triggered (idle {idle_time:.1f}s).")
+        await init_quotex(force=True)
+        return quotex_client is not None and quotex_client.api.account_balance is not None
+
+    # Soft check: if we got a message recently, assume we are good
+    if idle_time < 20 and await quotex_client.check_connect():
         return True
 
     # Check connection health
     if not await quotex_client.check_connect():
-        logger.warning("Connection lost. Reconnecting...")
+        logger.warning(f"Connection lost (idle {idle_time:.1f}s). Reconnecting...")
         await quotex_client.connect()
 
     # Verify session integrity via balance fetch
     try:
-        # poll for balance with 3s timeout (was 5s)
-        for _ in range(3):
+        # Clear local cache to ensure we get a FRESH update from the socket
+        quotex_client.api.account_balance = None
+        
+        # poll for balance with 3s timeout - using 0.5s intervals for faster verification
+        for i in range(7):
             if quotex_client.api.account_balance:
                 return True
-            await asyncio.sleep(1)
+            # Proactively send heartbeats to wake up the socket
+            try: quotex_client.api.websocket.wss.send('2')
+            except: pass
+            await asyncio.sleep(0.5)
         
         # If no balance, try to force a profile fetch to wake it up
         try:
-            await asyncio.wait_for(quotex_client.get_profile(), timeout=5)
-            if quotex_client.api.account_balance:
+            profile = await asyncio.wait_for(quotex_client.get_profile(), timeout=3)
+            # If HTTP works but WS doesn't, we might need a socket restart
+            if profile and quotex_client.api.account_balance:
                 return True
         except:
             pass
 
         # If still no balance, session might be stale - trigger forced re-init
-        logger.error("Session verification failed (No Balance). Forcing re-login...")
+        logger.error(f"Session verification failed (No Balance after {idle_time:.1f}s). Forcing re-login...")
         await init_quotex(force=True)
         return quotex_client is not None and quotex_client.api.account_balance is not None
     except Exception as e:
@@ -358,6 +374,11 @@ async def wait_until(target_time_str, offset_seconds=0, telegram_msg=None, base_
                     # Update every 5 seconds if far away, every 1s if close
                     update_step = 5 if remaining > 15 else 1
                     
+                    # Heartbeat during final seconds (T-5 or less) to ensure the socket is 'hot'
+                    if remaining < 5:
+                        try: quotex_client.api.websocket.wss.send('2')
+                        except: pass
+
                     try:
                         time_display = format_seconds(remaining)
                         new_text = f"{base_text}\n\n⏳ **Status**: `Ready in {time_display}`"
@@ -423,39 +444,56 @@ async def resilient_buy(amount, asset, direction, duration):
     global_value.check_websocket_if_error = False
     global_value.websocket_error_reason = None
     
-    original_error = "Connection lost"
-    try:
-        # Use a Lock to ensure only one 'buy' request is pending at a time on the WebSocket.
-        # This prevents mismatches where the response for Trade A is picked up by Trade B.
-        async with quotex_lock:
-            # Add a 30s timeout here to prevent indefinite hanging if connection stalls
-            status, buy_info = await asyncio.wait_for(
-                quotex_client.buy(amount, asset, direction, duration),
-                timeout=30
-            )
-        
-        # Validation: If it returned a trade, is it the RIGHT one?
-        if isinstance(buy_info, dict) and 'asset' in buy_info:
-            b_asset = buy_info.get('asset', '').upper()
-            target_clean = asset.upper().replace("-OTC", "").replace("_OTC", "").replace("/", "").strip()
-            b_asset_clean = b_asset.upper().replace("-OTC", "").replace("_OTC", "").replace("/", "").strip()
+    # --- WebSocket Buy attempt ---
+    max_buy_attempts = 2 # Allow one rapid retry if time permits
+    for attempt in range(max_buy_attempts):
+        try:
+            # Use a Lock to ensure only one 'buy' request is pending at a time on the WebSocket.
+            async with quotex_lock:
+                # Reduced timeout to 12s - binary trades need speed.
+                status, buy_info = await asyncio.wait_for(
+                    quotex_client.buy(amount, asset, direction, duration),
+                    timeout=12
+                )
             
-            if b_asset_clean != target_clean:
-                logger.warning(f"API returned IRRELEVANT trade: {b_asset} vs expected {asset}. Treating as failure.")
-                status = False
-                buy_info = f"Mismatched Asset: {b_asset}"
+            # Validation: If it returned a trade, is it the RIGHT one?
+            if isinstance(buy_info, dict) and 'asset' in buy_info:
+                b_asset = buy_info.get('asset', '').upper()
+                target_clean = asset.upper().replace("-OTC", "").replace("_OTC", "").replace("/", "").strip()
+                b_asset_clean = b_asset.upper().replace("-OTC", "").replace("_OTC", "").replace("/", "").strip()
+                
+                if b_asset_clean != target_clean:
+                    logger.warning(f"API returned IRRELEVANT trade: {b_asset} vs expected {asset}. Treating as failure.")
+                    status = False
+                    buy_info = f"Mismatched Asset: {b_asset}"
 
-        if status:
-            return status, buy_info
+            if status:
+                return status, buy_info
+            
+            original_error = buy_info
+            logger.warning(f"Buy attempt {attempt+1} failed via WebSocket for {asset}: {buy_info}.")
+            
+            # If the error is something like "Connection closed", don't retry here - let the loop end and check history
+            if "Connection" in str(buy_info): break
+
+        except asyncio.TimeoutError:
+            original_error = "WebSocket Timeout"
+            logger.warning(f"WebSocket attempt {attempt+1} timeout while opening {asset}.")
+            if attempt == 0:
+                # Rapid reconnect attempt during timeout if we haven't sent too many
+                try: 
+                    quotex_client.api.websocket.wss.send('2') # Heartbeat to check if alive
+                except: pass
+        except Exception as e:
+            original_error = str(e)
+            logger.exception(f"Exception during buy attempt {attempt+1} for {asset}: {e}.")
+            break # Break on serious exceptions
         
-        original_error = buy_info
-        logger.warning(f"Buy failed via WebSocket for {asset}: {buy_info}. Checking history...")
-    except asyncio.TimeoutError:
-        original_error = "WebSocket Timeout"
-        logger.warning(f"WebSocket timeout while opening {asset}. Checking history...")
-    except Exception as e:
-        original_error = str(e)
-        logger.exception(f"Exception during buy for {asset}: {e}. checking history...")
+        # If we failed but still very early in the candle, try one more time quickly
+        # This catch is mainly for "silent" timeouts where the request was never sent.
+        await asyncio.sleep(1) # Tiny pause before retry
+    
+    # Connection error or timeout - check history as last resort
     
     # Connection error or timeout - check history
     # 1st attempt
@@ -675,7 +713,18 @@ async def execute_martingale_trade(signal, silent=False):
         asset = resolved_asset
         signal['asset'] = resolved_asset  # Keep signal state consistent
         
-    # --- Precision Wait ---
+    # --- Final Pre-Trade Re-Readiness Check (T-10s) ---
+    # We call resilient_ensure_connected one last time to wake up the socket.
+    # If the socket has been silent for more than 40s, we force a full re-initialization.
+    idle_limit = 40
+    last_msg = quotex_client.api.last_message_time or 0
+    if (time.time() - last_msg) > idle_limit:
+        print(f"{CLR['YELLOW']}⚡ Pre-trade recovery: Socket idle for {time.time()-last_msg:.1f}s. Re-initializing...{CLR['END']}")
+        await resilient_ensure_connected(force=True)
+    else:
+        await resilient_ensure_connected()
+
+    # --- Precision Wait (T-0) ---
     if not await wait_until(time_str, offset_seconds=0, telegram_msg=notify_msg, base_text=text):
         pending_signals.pop(sig_key, None)
         return
@@ -1479,7 +1528,7 @@ async def quotex_watchdog():
                 # If connection seems dead or very idle, perform a proactive check
                 if not is_alive or idle_time > 45:
                     logger.warning(f"[Watchdog] Connection lost or stale (idle {idle_time:.1f}s). Reconnecting...")
-                    ok = await resilient_ensure_connected()
+                    ok = await resilient_ensure_connected(force=True)
                     if ok:
                         logger.info("[Watchdog] Quotex reconnected successfully.")
                     else:
