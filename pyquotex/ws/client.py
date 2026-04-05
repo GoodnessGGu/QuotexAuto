@@ -41,10 +41,8 @@ class WebsocketClient(object):
     def on_message(self, wss, message):
         """Method to process websocket messages."""
         global_value.ssl_Mutual_exclusion = True
+        self.api.last_message_time = time.time()
         try:
-            current_time = time.localtime()
-            if current_time.tm_sec in [0, 5, 10, 15, 20, 30, 40, 50]:
-                self.wss.send('42["tick"]')
             
             if "authorization/reject" in str(message):
                 print("Token rejected, making automatic reconnection.")
@@ -198,4 +196,5 @@ class WebsocketClient(object):
         pass
 
     def on_pong(self, wss, pong_msg):
+        self.api.last_pong_time = time.time()
         self.wss.send("2")

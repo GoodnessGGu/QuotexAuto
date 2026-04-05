@@ -62,6 +62,8 @@ class QuotexAPI(object):
     buy_successful = None
     pending_successful = None
     account_balance = None
+    last_pong_time = None
+    last_message_time = None
     account_type = None
     instruments = None
     training_balance_edit_request = None

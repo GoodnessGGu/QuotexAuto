@@ -283,20 +283,34 @@ async def resilient_ensure_connected():
         await init_quotex()
         if not quotex_client: return False
 
-    # Check connection health first
+    # Soft check: if we got a message in the last 20s, assume we are good
+    now = time.time()
+    last_msg = quotex_client.api.last_message_time or 0
+    if now - last_msg < 20 and await quotex_client.check_connect():
+        return True
+
+    # Check connection health
     if not await quotex_client.check_connect():
         logger.warning("Connection lost. Reconnecting...")
         await quotex_client.connect()
 
     # Verify session integrity via balance fetch
     try:
-        # poll for balance with 5s timeout
-        for _ in range(5):
+        # poll for balance with 3s timeout (was 5s)
+        for _ in range(3):
             if quotex_client.api.account_balance:
                 return True
             await asyncio.sleep(1)
         
-        # If no balance after 5s, session might be stale - trigger forced re-init
+        # If no balance, try to force a profile fetch to wake it up
+        try:
+            await asyncio.wait_for(quotex_client.get_profile(), timeout=5)
+            if quotex_client.api.account_balance:
+                return True
+        except:
+            pass
+
+        # If still no balance, session might be stale - trigger forced re-init
         logger.error("Session verification failed (No Balance). Forcing re-login...")
         await init_quotex(force=True)
         return quotex_client is not None and quotex_client.api.account_balance is not None
@@ -1081,29 +1095,44 @@ async def handle_balance(event):
             await event.reply("Quotex not connected.")
         return
     
-    # Force a refresh via HTTP API for maximum accuracy
+    # Concurrent fetch for speed
+    demo, live = 0, 0
     try:
-        profile = await quotex_client.get_profile()
-        demo = profile.demo_balance
-        live = profile.live_balance
-    except Exception as e:
-        logger.error(f"Error fetching profile via HTTP: {e}")
-        # Fallback to websocket data if HTTP fails
-        for _ in range(5):
-            if quotex_client.api.account_balance:
-                break
-            await asyncio.sleep(0.5)
-            
-        balance = quotex_client.api.account_balance
-        if balance:
-            demo = balance.get("demoBalance", 0)
-            live = balance.get("liveBalance", 0)
+        # We try to get profile via HTTP and wait for WS balance simultaneously
+        # but we give preference to whatever comes first or is most accurate.
+        async def wait_for_ws_balance():
+            for _ in range(4):
+                if quotex_client.api.account_balance:
+                    return quotex_client.api.account_balance
+                await asyncio.sleep(0.5)
+            return None
+
+        # Run both: HTTP Profile and WS Balance check
+        results = await asyncio.gather(
+            quotex_client.get_profile(),
+            wait_for_ws_balance(),
+            return_exceptions=True
+        )
+        
+        profile_res = results[0] if not isinstance(results[0], Exception) else None
+        ws_balance = results[1] if not isinstance(results[1], Exception) else None
+
+        if profile_res:
+            demo = profile_res.demo_balance
+            live = profile_res.live_balance
+        elif ws_balance:
+            demo = ws_balance.get("demoBalance", 0)
+            live = ws_balance.get("liveBalance", 0)
         else:
-            if hasattr(event, 'answer'):
-                await event.answer("Could not fetch balance.", alert=True)
-            else:
-                await event.reply("Could not fetch balance.")
-            return
+            raise Exception("Both HTTP and WS balance fetch failed")
+            
+    except Exception as e:
+        logger.error(f"Error fetching balance: {e}")
+        if hasattr(event, 'answer'):
+            await event.answer("Could not fetch balance.", alert=True)
+        else:
+            await event.reply("Could not fetch balance. Check connection logs.")
+        return
             
     mode = state["account_mode"]
     curr_balance = demo if mode == "PRACTICE" else live
@@ -1435,38 +1464,42 @@ async def process_text_signals(text, event, is_dm=False):
 # --- WATCHDOG ---
 
 async def quotex_watchdog():
-    """Background task that checks Quotex WebSocket health every 60s and reconnects if needed."""
-    await asyncio.sleep(60)  # Initial delay so startup completes first
+    """Background task that checks Quotex WebSocket health every 30s (was 60s) and reconnects if needed."""
+    await asyncio.sleep(30)  # Initial delay so startup completes first
     while True:
         try:
             if quotex_client:
+                # Check how long since last message
+                now = time.time()
+                last_msg = quotex_client.api.last_message_time or 0
+                idle_time = now - last_msg
+                
                 is_alive = await quotex_client.check_connect()
-                if is_alive:
-                    logger.info("[Watchdog] Quotex connection healthy.")
-                else:
-                    logger.warning("[Watchdog] Quotex connection lost. Attempting reconnect...")
+                
+                # If connection seems dead or very idle, perform a proactive check
+                if not is_alive or idle_time > 45:
+                    logger.warning(f"[Watchdog] Connection lost or stale (idle {idle_time:.1f}s). Reconnecting...")
                     ok = await resilient_ensure_connected()
                     if ok:
                         logger.info("[Watchdog] Quotex reconnected successfully.")
-                        # Notify admin
-                        admin_id = get_admin_id()
-                        if admin_id:
-                            try:
-                                await bot_client.send_message(
-                                    admin_id,
-                                    "♻️ **Quotex Reconnected**\n\nThe WebSocket connection was lost and has been automatically restored."
-                                )
-                            except Exception:
-                                pass
                     else:
-                        logger.error("[Watchdog] Quotex reconnect FAILED. Will retry in 60s.")
+                        logger.error("[Watchdog] Quotex reconnect FAILED. Will retry in 30s.")
+                elif idle_time > 15:
+                    # Connection is alive but quiet - send a tick to keep it warm
+                    try:
+                        quotex_client.api.websocket.wss.send('42["tick"]')
+                        logger.debug("[Watchdog] Proactive tick sent.")
+                    except:
+                        pass
+                else:
+                    logger.debug(f"[Watchdog] Connection healthy (idle {idle_time:.1f}s).")
             else:
-                logger.warning("[Watchdog] quotex_client is None. Attempting init...")
+                logger.warning("[Watchdog] quotex_client is None. Initializing...")
                 await init_quotex()
         except Exception as e:
             logger.error(f"[Watchdog] Unexpected error: {e}")
         
-        await asyncio.sleep(60)
+        await asyncio.sleep(30)
 
 # --- MAIN ---
 
