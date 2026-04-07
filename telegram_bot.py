@@ -625,13 +625,11 @@ async def execute_martingale_trade(signal, silent=False):
 
         text = (
             f"📡 **SIGNAL INCOMING**\n"
-            f"━━━━━━━━━━━━━━━━━━\n"
             f"📊 **ASSET**    : `{asset}`\n"
             f"⏰ **TIME**     : `{time_str}`\n"
             f"📈 **ACTION**   : **{dir_icon}**\n"
             f"⏱️ **DURATION** : `{duration}s`\n"
             f"🛠️ **FORMAT**   : `{signal.get('source_format', 'Unknown')}`\n"
-            f"━━━━━━━━━━━━━━━━━━\n"
             f"📡 **SOURCE**   : `{channel_name}`"
         )
         cancel_btn = [[Button.inline("❌ Cancel Trade", data=f"cancel_{sig_key}".encode())]]
@@ -784,7 +782,6 @@ async def execute_martingale_trade(signal, silent=False):
         try:
             await notify_msg.edit(
                 f"⚡ **EXECUTING TRADE**\n"
-                f"━━━━━━━━━━━━━━━━━━\n"
                 f"📊 **ASSET**  : `{asset}`\n"
                 f"📈 **ACTION** : **{dir_icon}**\n"
                 f"⏳ **STATUS** : `In Progress...`",
@@ -808,7 +805,6 @@ async def execute_martingale_trade(signal, silent=False):
             try:
                 await notify_msg.edit(
                     f"🔄 **MARTINGALE PROGRESS**\n"
-                    f"━━━━━━━━━━━━━━━━━━\n"
                     f"📊 **STEP**   : `Gale {current_martingale_step}`\n"
                     f"💰 **AMOUNT** : `${amount:.2f}`\n"
                     f"⏳ **STATUS** : `Waiting for Open...`"
@@ -912,14 +908,11 @@ async def execute_martingale_trade(signal, silent=False):
         
         summary = (
             f"🏆 **TRADE COMPLETED**\n"
-            f"━━━━━━━━━━━━━━━━━━\n"
             f"📊 **ASSET**  : `{asset}`\n"
             f"📈 **ACTION** : **{dir_icon}**\n"
             f"✨ **RESULT** : **{result_header}**\n"
             f"💰 **NET PnL** : **{pnl_formatted}**\n"
-            f"━━━━━━━━━━━━━━━━━━\n"
             f"📋 **HISTORY** :\n{gale_lines}"
-            f"━━━━━━━━━━━━━━━━━━"
         )
         try:
             await bot_client.send_message(admin_id, summary)
@@ -1022,7 +1015,6 @@ async def help_handler(event):
     running = "🟢 Running" if state.get("is_running") else "🔴 Stopped"
     help_text = (
         "🤖 **Quotex Auto Bot — Commands**\n"
-        "━━━━━━━━━━━━━━━━━━━━━━━\n"
         "📋 **General**\n"
         "  `/start` — Open main menu\n"
         "  `/help` — Show this message\n\n"
@@ -1036,7 +1028,6 @@ async def help_handler(event):
         "📊 **Current Status**\n"
         f"  Status: {running}\n"
         f"  Account: `{mode}`\n"
-        "━━━━━━━━━━━━━━━━━━━━━━━\n"
         "_You can also use the keyboard buttons in the main menu._"
     )
     await event.reply(help_text)
@@ -1195,13 +1186,10 @@ async def handle_balance(event):
     curr_balance = demo if mode == "PRACTICE" else live
     msg = (
         f"💰 **ACCOUNT BALANCE**\n"
-        f"━━━━━━━━━━━━━━━━━━\n"
         f"🎯 **MODE**    : `{mode}`\n"
         f"💵 **CURRENT** : `${curr_balance:.2f}`\n"
-        f"━━━━━━━━━━━━━━━━━━\n"
         f"📈 **DEMO**    : `${demo:.2f}`\n"
         f"💎 **LIVE**    : `${live:.2f}`\n"
-        f"━━━━━━━━━━━━━━━━━━"
     )
     
     buttons = [
@@ -1224,10 +1212,8 @@ async def handle_status(event):
 
     msg = (
         f"📊 **BOT SYSTEM STATUS**\n"
-        f"━━━━━━━━━━━━━━━━━━\n"
         f"⏱️ **UPTIME**  : `{uptime_str}`\n"
         f"🎯 **EDGE**    : `{'ON' if state.get('sentiment_edge') else 'OFF'}`\n"
-        f"━━━━━━━━━━━━━━━━━━\n"
     )
     
     if not active_trades:
@@ -1240,8 +1226,6 @@ async def handle_status(event):
             if seconds < 0: seconds = 0
             timer = f"{seconds // 60:02d}:{seconds % 60:02d}"
             msg += f"  • {trade['asset']} | {trade['direction'].upper()} | ⏳ {timer}\n"
-    
-    msg += "\n━━━━━━━━━━━━━━━━━━"
     
     if hasattr(event, 'reply'):
         await event.reply(msg)
@@ -1264,7 +1248,6 @@ async def handle_channels(event):
     buttons.append([Button.inline("⬅️ Back", b"main_menu")])
     msg_text = (
         "📡 **CHANNEL MANAGEMENT**\n"
-        "━━━━━━━━━━━━━━━━━━\n"
         "Toggle your signal sources ON/OFF:"
     )
     
@@ -1300,9 +1283,7 @@ async def handle_switch_account(event):
     
     msg = (
         f"🔄 **ACCOUNT SWITCHED**\n"
-        f"━━━━━━━━━━━━━━━━━━\n"
         f"🎯 **NEW MODE**: `{new_mode}`\n"
-        f"━━━━━━━━━━━━━━━━━━"
     )
     if hasattr(event, 'answer'):
         await event.answer(msg, alert=True)
@@ -1350,19 +1331,15 @@ async def handle_history(event):
 
     msg = (
         f"📜 **PERFORMANCE HISTORY**\n"
-        f"━━━━━━━━━━━━━━━━━━\n"
         f"🎯 **WINRATE** : `{winrate:.1f}%`\n"
         f"✅ **WINS**    : `{wins}`\n"
         f"❌ **LOSSES**  : `{losses}`\n"
         f"⚪ **DOJIS**   : `{dojis}`\n"
-        f"━━━━━━━━━━━━━━━━━━\n"
         f"🚀 **BREAKDOWN** :\n"
         f"  • Straight : `{straight_wins}`\n"
         f"  • Gale     : `{gale_wins}`\n"
-        f"━━━━━━━━━━━━━━━━━━\n"
         f"📡 **CHANNELS** :\n"
         f"{chan_msg}"
-        f"━━━━━━━━━━━━━━━━━━"
     )
     
     buttons = [
@@ -1486,18 +1463,7 @@ async def process_text_signals(text, event, is_dm=False):
         wait_secs = max(0, (target_dt - now_tz).total_seconds())
         wait_display = format_seconds(wait_secs)
 
-        summary_text = (
-            f"📥 **Signals Received!**\n"
-            f"━━━━━━━━━━━━━━━━━━━━━━━\n"
-            f"📊 **Signals Found**: `{num_sigs}`\n"
-            f"⏳ **Next Signal**: `{first_sig['time']}` (in ~{wait_display})\n"
-            f"📡 **Source**: `{unique_signals[0]['channel_name']}`\n"
-            f"━━━━━━━━━━━━━━━━━━━━━━━"
-        )
-        try:
-            await bot_client.send_message(admin_id, summary_text)
-        except Exception as e:
-            logger.error(f"Failed to send summary: {e}")
+        # Summary message suppressed — the per-signal SIGNAL INCOMING card is sufficient
 
     # Process each signal
     for sig in unique_signals:
