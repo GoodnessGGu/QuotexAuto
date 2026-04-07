@@ -171,6 +171,7 @@ class WebsocketClient(object):
         logger.error(error)
         global_value.websocket_error_reason = str(error)
         global_value.check_websocket_if_error = True
+        global_value.check_accepted_connection = 0
 
     def on_open(self, wss):
         """Method to process websocket open."""
@@ -191,6 +192,7 @@ class WebsocketClient(object):
         """Method to process websocket close."""
         logger.info("Websocket connection closed.")
         global_value.check_websocket_if_connect = 0
+        global_value.check_accepted_connection = 0
 
     def on_ping(self, wss, ping_msg):
         pass

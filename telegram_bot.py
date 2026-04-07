@@ -314,7 +314,9 @@ async def resilient_ensure_connected(force=False):
                 return True
             # Proactively send heartbeats to wake up the socket
             try: quotex_client.api.websocket.wss.send('2')
-            except: pass
+            except Exception as e:
+                logger.error(f"WebSocket send failed ({e}). Aborting balance poll.")
+                break
             await asyncio.sleep(0.5)
         
         # If no balance, try to force a profile fetch to wake it up
@@ -444,6 +446,12 @@ async def resilient_buy(amount, asset, direction, duration):
     global_value.check_websocket_if_error = False
     global_value.websocket_error_reason = None
     
+    # --- Quick Pre-Trade Asset Verification ---
+    _, asset_open_info = await quotex_client.get_available_asset(asset, force_open=False)
+    if not asset_open_info or asset_open_info[0] is None or not asset_open_info[2]:
+        logger.error(f"Asset {asset} closed or unavailable right before entry. Aborting.")
+        return False, f"Asset {asset} is closed"
+
     # --- WebSocket Buy attempt ---
     max_buy_attempts = 2 # Allow one rapid retry if time permits
     for attempt in range(max_buy_attempts):
